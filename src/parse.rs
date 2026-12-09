@@ -128,21 +128,29 @@ pub struct Mount {
 }
 
 /// Filesystems that live on a disk, a network share or the VM host. A mount of one of
-/// these inside a container came from the host (a bind mount or a volume).
-const HOST_FS: [&str; 18] = [
+/// these inside a container came from the host (a bind mount or a volume). overlay is
+/// here too: a host directory that lives on an overlay keeps that type when bound in.
+const HOST_FS: [&str; 19] = [
     "ext4", "ext3", "ext2", "xfs", "btrfs", "zfs", "vfat", "exfat", "f2fs", "ntfs", "ntfs3",
-    "bcachefs", "nfs", "nfs4", "cifs", "smb3", "virtiofs", "9p",
+    "bcachefs", "nfs", "nfs4", "cifs", "smb3", "virtiofs", "9p", "overlay",
 ];
 
-/// True when a mount came from the host. A tmpfs counts only when the container sees a
-/// file or directory inside it, such as a socket from /run: a container's own /dev and
-/// /dev/shm mount the whole filesystem. Mounts under /proc and /sys are the runtime's masks
-/// (/dev/null or an empty tmpfs laid over kernel files), never host data.
+/// True when a mount came from the host. The container's own root at / never counts,
+/// whatever its type (overlay, or a btrfs or zfs subvolume). Mounts under /proc and /sys
+/// are the runtime's masks (/dev/null or an empty tmpfs laid over kernel files), never
+/// host data. A tmpfs counts when the container sees a file or directory inside it (such
+/// as a socket from /run), and also when it sees a whole tmpfs anywhere but /dev: the
+/// runtime's own /dev and /dev/shm are whole tmpfs mounts, but a whole tmpfs elsewhere
+/// may be the host's /run bound in, and from inside it cannot be told from a --tmpfs
+/// mount, so it is never taken as harmless.
 fn from_host(fstype: &str, root: &str, mount_point: &str) -> bool {
-    if mount_point.starts_with("/proc/") || mount_point.starts_with("/sys/") {
+    if mount_point == "/" || mount_point.starts_with("/proc/") || mount_point.starts_with("/sys/") {
         return false;
     }
-    HOST_FS.contains(&fstype) || fstype.starts_with("fuse") || (fstype == "tmpfs" && root != "/")
+    if fstype == "tmpfs" {
+        return root != "/" || !(mount_point == "/dev" || mount_point.starts_with("/dev/"));
+    }
+    HOST_FS.contains(&fstype) || fstype.starts_with("fuse")
 }
 
 /// Files Docker itself bind-mounts into a container: the name and DNS files, and the
@@ -389,6 +397,19 @@ mod tests {
         );
         assert!(m[0].volume);
         assert!(!m[1].volume);
+    }
+
+    #[test]
+    fn keeps_the_container_root_out_and_every_host_bind_in() {
+        let mi = "\
+1 0 0:40 /@/var/lib/docker/btrfs/subvolumes/abc / rw - btrfs /dev/vda2 rw
+2 1 0:50 /srv/share /share rw - overlay overlay rw
+3 1 0:26 / /host-run ro - tmpfs tmpfs rw
+4 1 0:60 / /dev rw - tmpfs tmpfs rw
+5 4 0:61 / /dev/shm rw - tmpfs shm rw
+6 1 254:1 /etc /host-etc ro - btrfs /dev/vda2 rw";
+        let points: Vec<String> = host_mounts(mi).into_iter().map(|m| m.mount_point).collect();
+        assert_eq!(points, ["/share", "/host-run", "/host-etc"]);
     }
 
     #[test]

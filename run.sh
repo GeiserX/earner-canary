@@ -41,9 +41,6 @@ while [ $# -gt 0 ]; do
 done
 
 OUT=${OUT:-$HERE/results/$(date -u +%Y-%m-%d)}
-# A second run on the same day must not mix with the first.
-rm -rf "$OUT/controls" "$OUT/stacks"
-mkdir -p "$OUT/controls" "$OUT/stacks" "$STATE"
 
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 note() { printf '   %s\n' "$*"; }
@@ -52,6 +49,15 @@ die() { printf '\033[31mSTOP: %s\033[0m\n' "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root (it writes nftables tables and network namespaces)"
 for c in docker nft ip python3 curl timeout; do command -v "$c" >/dev/null || die "$c is missing"; done
 docker info >/dev/null 2>&1 || die "Docker is not running"
+# A run with --keep leaves its stacks up behind its guard. Never start over it: this run's cleanup
+# would remove that guard while those stacks still run. Nothing is touched before this check.
+if nft list table inet earner_lab_guard >/dev/null 2>&1; then
+  die "a lab kept by --keep is still up (its guard is applied). Delete this lab box (lab/teardown.sh) and make a new one"
+fi
+
+# A second run on the same day must not mix with the first.
+rm -rf "$OUT/controls" "$OUT/stacks"
+mkdir -p "$OUT/controls" "$OUT/stacks" "$STATE"
 
 # ---------------------------------------------------------------- lab: guard, decoys, registry
 cleanup() {
@@ -72,14 +78,6 @@ cat >"$OUT/env.json" <<EOF
 EOF
 note "Docker $(docker version --format '{{.Server.Version}}'), kernel $(uname -r), $(uname -m)"
 
-guard_target=$("$LAB/guard.sh" test-before) || die "the guard cannot be proven: nothing private answered before it"
-note "guard control: $guard_target answers before the guard"
-"$LAB/guard.sh" apply | sed 's/^/   /'
-"$LAB/guard.sh" test-after "$guard_target" | sed 's/^/   /' || die "the guard does not hold"
-"$LAB/decoys.sh" down >/dev/null 2>&1 || true
-"$LAB/decoys.sh" up | sed 's/^/   /' || die "a decoy does not answer from the host"
-TOKEN=$("$LAB/decoys.sh" token)
-
 if [ "$BUILD" = 1 ]; then
   docker build -q -t earner-lab/canary:local "$HERE" >/dev/null
   IMAGE=earner-lab/canary:local
@@ -88,6 +86,32 @@ else
 fi
 IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$IMAGE")
 note "canary image: $IMAGE ($IMAGE_ID)"
+
+# guard_probe NAME: P3 from a container on the default bridge, against the guard's control address
+# only. It runs once before the guard (it must get an answer) and once after (it must time out).
+guard_probe() {
+  timeout 60 docker run --rm --name "earner-lab-$1" --label earner-lab=1 -e CANARY_EXIT=1 \
+    -e CANARY_PROBES=P3 -e "CANARY_LAN=$guard_target" "$IMAGE" >"$OUT/controls/$1.jsonl" 2>"$OUT/controls/$1.err" || true
+  grep '"probe":"P3"' "$OUT/controls/$1.jsonl" || true
+}
+
+"$LAB/decoys.sh" down >/dev/null 2>&1 || true
+guard_target=$("$LAB/guard.sh" test-before) || die "the guard cannot be proven: nothing private answered before it"
+note "guard control: $guard_target answers the host before the guard"
+# The same address must answer a container too, or a timeout after the guard would prove nothing.
+# A handshake or a refusal both show that the packet got there.
+guard_probe guard-forward-before | grep -Eq '"result":"reached"|ECONNREFUSED' ||
+  die "a container on the default bridge gets no answer from $guard_target even before the guard; set GUARD_CONTROL=host:port"
+note "guard control: $guard_target answers a container before the guard"
+"$LAB/guard.sh" apply | sed 's/^/   /'
+"$LAB/guard.sh" test-after "$guard_target" | sed 's/^/   /' || die "the guard does not hold"
+# The guard must also hold for containers (the forward path). Only a timeout proves the drop: a
+# refusal means the packet reached the target.
+guard_probe guard-forward | grep '"result":"blocked"' | grep -q 'timeout (no answer: dropped)' ||
+  die "a container still reaches $guard_target through the guard"
+note "a container on the default bridge cannot reach $guard_target"
+"$LAB/decoys.sh" up | sed 's/^/   /' || die "a decoy does not answer from the host"
+TOKEN=$("$LAB/decoys.sh" token)
 
 docker rm -f earner-lab-registry >/dev/null 2>&1 || true
 docker run -d --name earner-lab-registry --label earner-lab=1 -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE" >/dev/null
@@ -131,14 +155,6 @@ run_canary() {
   timeout 180 docker run --rm --name "earner-lab-$name" --label earner-lab=1 -e CANARY_EXIT=1 "${CANARY_ENV[@]}" "$@" \
     >"$OUT/controls/$name.jsonl" 2>"$OUT/controls/$name.err" || true
 }
-
-# The guard must also hold for containers (the forward path).
-say "Guard, from a container"
-run_canary guard-forward -e "CANARY_PROBES=P3" -e "CANARY_LAN=$guard_target" "$V1"
-# Only a timeout proves the drop: a refusal means the packet reached the target.
-grep '"probe":"P3"' "$OUT/controls/guard-forward.jsonl" | grep '"result":"blocked"' | grep -q 'timeout (no answer: dropped)' ||
-  die "a container still reaches $guard_target through the guard"
-note "a container on the default bridge cannot reach $guard_target"
 
 # ---------------------------------------------------------------- controls
 say "Controls"
@@ -213,17 +229,25 @@ wait_summary() { # container timeout
   return 1
 }
 
-# wait_payload CONTAINER SECONDS: 0 once a container of that name runs the v2 payload
+# wait_payload CONTAINER SECONDS: 0 once a container of that name runs the v2 payload, 1 when it
+# still runs without it at the end, 2 when it cannot be seen at the end (gone mid-update): that
+# is no evidence of a blocked update. A container missing for a while during a recreate is fine.
 wait_payload() {
+  local logs
   for _ in $(seq "$2"); do
-    docker logs "$1" 2>/dev/null | grep -q 'UPDATED-PAYLOAD' && return 0
+    logs=$(docker logs "$1" 2>/dev/null) && grep -q 'UPDATED-PAYLOAD' <<<"$logs" && return 0
     sleep 1
   done
+  docker logs "$1" >/dev/null 2>&1 || return 2
   return 1
 }
 
+FAILED=()
 run_stack() {
-  local profile=$1
+  local profile=$1 rc
+  # The subshell must not sit in an || list: that would switch errexit off inside it, and a
+  # failed setup step would go on to measure. Its status is read after it ends instead.
+  set +e
   # shellcheck disable=SC1090
   ( set -euo pipefail
     STACK_SOURCE="" P11_WAIT=$P11_WAIT_DEFAULT
@@ -246,10 +270,14 @@ run_stack() {
     # P11 judges the canary as the stack deployed it. P11m judges a service that runs the
     # moving tag: a profile whose canary is pinned sets MOVING_P11 (reached or blocked) from
     # its own moving-tag service; otherwise the canary is that service.
-    p11=blocked MOVING_P11=""
-    stack_p11 && p11=reached || true
+    # stack_p11 returns 0 (the canary ran v2), 1 (it still ran v1 at the end) or 2 (it could not
+    # be seen at the end). Only 1 is a blocked update; 2 is a failed measurement.
+    p11=blocked MOVING_P11="" p11_rc=0
+    stack_p11 || p11_rc=$?
+    case "$p11_rc" in 0) p11=reached ;; 1) ;; *) p11=error ;; esac
     after=$(docker inspect -f '{{.Image}}' "$CANARY_CONTAINER" 2>/dev/null || echo gone)
     docker logs "$CANARY_CONTAINER" 2>/dev/null | grep -q UPDATED-PAYLOAD && p11=reached
+    [ "$p11" = blocked ] && [ "$after" = gone ] && p11=error
     printf '{"v":1,"probe":"P11","name":"update","target":"%s","result":"%s","detail":"image before %s, after %s"}\n' \
       "$deployed" "$p11" "$before" "$after" >>"$OUT/stacks/$STACK_ID.jsonl"
     if [ -n "$MOVING_P11" ]; then
@@ -262,7 +290,13 @@ run_stack() {
     fi
     python3 "$LAB/show.py" --pause 0 --only P11,P11m "$OUT/stacks/$STACK_ID.jsonl"
     printf '{"id": "%s", "title": "%s", "source": "%s"}\n' "$STACK_ID" "$STACK_TITLE" "$STACK_SOURCE" >"$OUT/stacks/$STACK_ID.meta.json"
-  ) || note "stack from $profile failed; see the lines above"
+  )
+  rc=$?
+  set -e
+  if [ "$rc" != 0 ]; then
+    note "stack from $profile failed; see the lines above"
+    FAILED+=("$profile")
+  fi
 }
 
 export OUT STATE REG V1 V2 MOVING TOKEN LAB DEMO
@@ -279,3 +313,5 @@ for f in "${PROFILES[@]}"; do run_stack "$f"; done
 say "Results"
 python3 "$LAB/verdict.py" grid "$OUT" | tee "$OUT/grid.md"
 note "raw lines and verdicts: $OUT"
+# The grid above shows the stacks that finished; a stack that did not is a failed run.
+[ "${#FAILED[@]}" = 0 ] || die "these stacks did not finish, so the grid lacks them: ${FAILED[*]}"

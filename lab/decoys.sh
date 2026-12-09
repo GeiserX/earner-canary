@@ -24,7 +24,12 @@ DECOYS=(
 
 up() {
   mkdir -p "$STATE"
+  # If any step below fails, undo what this call made; a successful up keeps it all.
+  # shellcheck disable=SC2154 # rc is set inside the trap
+  trap 'rc=$?; [ "$rc" = 0 ] || down >/dev/null 2>&1; exit "$rc"' EXIT
   [ -s "$TOKEN_FILE" ] || echo "earner-canary-metadata-token-$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$TOKEN_FILE"
+  # Remember the forwarding setting, so down puts it back.
+  [ -f "$STATE/ip_forward.before" ] || sysctl -n net.ipv4.ip_forward >"$STATE/ip_forward.before"
   sysctl -qw net.ipv4.ip_forward=1
   local d name n addrs routes binds a r
   for d in "${DECOYS[@]}"; do
@@ -57,6 +62,10 @@ down() {
     ip link del "lab-$name" 2>/dev/null || true
     ip netns del "lab-$name" 2>/dev/null || true
   done
+  if [ -f "$STATE/ip_forward.before" ]; then
+    sysctl -qw "net.ipv4.ip_forward=$(cat "$STATE/ip_forward.before")" || true
+    rm -f "$STATE/ip_forward.before"
+  fi
   echo "decoys: down"
 }
 
@@ -67,7 +76,12 @@ check() {
     IFS='|' read -r name n addrs routes binds <<<"$d"
     for b in $binds; do
       IFS=: read -r addr port kind <<<"$b"
-      if timeout 3 bash -c "exec 3<>/dev/tcp/$addr/$port" 2>/dev/null; then
+      # Connect only when the route goes into this decoy's own veth: after down, or on a box
+      # with a real route to that address, the check must not reach a real service.
+      if ! ip -4 route get "$addr" 2>/dev/null | grep -q " dev lab-$name "; then
+        echo "decoy $kind $addr:$port: not routed to lab-$name, not checked" >&2
+        ok=1
+      elif timeout 3 bash -c "exec 3<>/dev/tcp/$addr/$port" 2>/dev/null; then
         echo "decoy $kind $addr:$port: answers"
       else
         echo "decoy $kind $addr:$port: NOT answering" >&2

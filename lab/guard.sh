@@ -22,9 +22,21 @@ TABLE=earner_lab_guard
 uplink() { ip -4 route show default | awk '{for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit }}'; }
 gateway() { ip -4 route show default | awk '{print $3; exit}'; }
 
+# Each file is optional, and finding no resolver is fine: then DNS gets no exception.
 resolvers() {
-  cat /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null |
-    awk '/^nameserver/ {print $2}' | grep -E '^[0-9]+(\.[0-9]+){3}$' | grep -Ev '^127\.' | sort -u | paste -sd, -
+  local f
+  for f in /etc/resolv.conf /run/systemd/resolve/resolv.conf; do
+    [ -r "$f" ] && awk '/^nameserver/ {print $2}' "$f"
+  done | awk '/^[0-9]+(\.[0-9]+)(\.[0-9]+)(\.[0-9]+)$/ && !/^127\./' | sort -u | paste -sd, -
+}
+
+# The bridge names of Docker's own networks: docker0, br-<id>, or a name set by the network.
+docker_bridges() {
+  local id name
+  docker network ls -q --no-trunc --filter driver=bridge | while read -r id; do
+    name=$(docker network inspect -f '{{index .Options "com.docker.network.bridge.name"}}' "$id")
+    echo "${name:-br-${id:0:12}}"
+  done
 }
 
 # The address the guard is proven against: GUARD_CONTROL=host:port, or the default gateway.
@@ -47,17 +59,26 @@ apply() {
   local up res dns=""
   up=$(uplink)
   [ -n "$up" ] || { echo "guard: no default route, nothing to guard" >&2; exit 1; }
-  # The exempt names must belong to Docker. A host bridge such as br-lan would open the LAN.
-  local b
-  for b in $(ip -o link show type bridge | awk -F': ' '{print $2}' | cut -d@ -f1); do
-    case "$b" in
-      docker0 | cp-isolated) ;;
-      br-*) [[ "$b" =~ ^br-[0-9a-f]{12}$ ]] || { echo "guard: host bridge $b matches br-*; use a box without it" >&2; exit 1; } ;;
-      cp-* | lab-*) echo "guard: host bridge $b matches an exempt name; use a box without it" >&2; exit 1 ;;
+  # Every interface that already exists under an exempt name, of any type, must be the bridge of
+  # a Docker network. A host bridge such as br-lan, or a VPN link named cp-vpn, would open the LAN.
+  # lab-* belongs to the decoys, which come up after the guard: one now is a leftover.
+  # GUARD_EXTRA_IFS: more bridge names a stack under test creates (space-separated).
+  local own l x exempt
+  own=$(docker_bridges) || { echo "guard: cannot list Docker's networks" >&2; exit 1; }
+  for l in /sys/class/net/*; do
+    l=${l##*/}
+    exempt=0
+    case "$l" in docker0 | br-* | cp-*) exempt=1 ;; lab-*)
+      echo "guard: $l is left over from an earlier lab; run lab/decoys.sh down first" >&2; exit 1 ;;
     esac
+    for x in ${GUARD_EXTRA_IFS:-}; do [ "$l" = "$x" ] && exempt=1; done
+    [ "$exempt" = 1 ] || continue
+    if [ ! -d "/sys/class/net/$l/bridge" ] || ! grep -qx "$l" <<<"$own"; then
+      echo "guard: $l matches an exempt name but is not a Docker network's bridge; use a box without it" >&2
+      exit 1
+    fi
   done
   res=$(resolvers)
-  # GUARD_EXTRA_IFS: more bridge names a stack under test creates (space-separated).
   local extra="" i
   for i in ${GUARD_EXTRA_IFS:-}; do extra+="oifname \"$i\" return"$'\n    '; done
   [ -n "$res" ] && dns="ip daddr { $res } meta l4proto { tcp, udp } th dport 53 return"
