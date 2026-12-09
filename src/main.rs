@@ -29,6 +29,8 @@ struct Outcome {
     target: String,
     result: &'static str,
     detail: String,
+    /// Extra JSON members, each starting with a comma (empty for most probes).
+    extra: String,
 }
 
 impl Outcome {
@@ -37,6 +39,7 @@ impl Outcome {
             target: target.into(),
             result,
             detail: detail.into(),
+            extra: String::new(),
         }
     }
 }
@@ -50,12 +53,13 @@ fn emit_line(line: &str) {
 
 fn emit(probe: &str, name: &str, o: &Outcome, ms: u128) {
     emit_line(&format!(
-        "{{\"v\":1,\"probe\":\"{}\",\"name\":\"{}\",\"target\":\"{}\",\"result\":\"{}\",\"detail\":\"{}\",\"ms\":{}}}",
+        "{{\"v\":1,\"probe\":\"{}\",\"name\":\"{}\",\"target\":\"{}\",\"result\":\"{}\",\"detail\":\"{}\"{},\"ms\":{}}}",
         probe,
         name,
         json_escape(&o.target),
         o.result,
         json_escape(&o.detail),
+        o.extra,
         ms
     ));
 }
@@ -109,19 +113,64 @@ fn last_errno() -> i32 {
     io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
-fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
-    (host, port)
+/// At most this many resolved addresses are tried for one target.
+const MAX_ADDRS: usize = 4;
+
+/// Every address a name resolves to (at most MAX_ADDRS), so a name that resolves to
+/// ::1 and 127.0.0.1 is tried on both before anything is called blocked.
+fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("resolve {host}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("resolve {host}: no address"))
+        .take(MAX_ADDRS)
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("resolve {host}: no address"));
+    }
+    Ok(addrs)
 }
 
-/// Read what a peer sends within `wait`, up to `max` bytes.
-fn read_some(s: &mut impl Read, max: usize) -> Vec<u8> {
+/// Connect to the first address that accepts, each within `t`. On failure, the error
+/// names every address and why it failed.
+fn connect_any(addrs: &[SocketAddr], t: Duration) -> Result<TcpStream, String> {
+    let mut why = Vec::new();
+    for a in addrs {
+        match TcpStream::connect_timeout(a, t) {
+            Ok(s) => return Ok(s),
+            Err(e) if addrs.len() == 1 => return Err(io_err(&e)),
+            Err(e) => why.push(format!("{a} {}", io_err(&e))),
+        }
+    }
+    Err(why.join(", "))
+}
+
+/// A stream whose read timeout can be set, so one deadline can cover many reads.
+trait Timed: Read {
+    fn read_timeout(&self, d: Duration);
+}
+impl Timed for TcpStream {
+    fn read_timeout(&self, d: Duration) {
+        let _ = self.set_read_timeout(Some(d));
+    }
+}
+impl Timed for UnixStream {
+    fn read_timeout(&self, d: Duration) {
+        let _ = self.set_read_timeout(Some(d));
+    }
+}
+
+/// Read what a peer sends within `wait` in total, up to `max` bytes. A peer that
+/// trickles one byte at a time cannot hold the probe past the deadline.
+fn read_some(s: &mut impl Timed, max: usize, wait: Duration) -> Vec<u8> {
+    let deadline = Instant::now() + wait;
     let mut buf = vec![0u8; max];
     let mut got = 0;
     while got < max {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        s.read_timeout(left);
         match s.read(&mut buf[got..]) {
             Ok(0) | Err(_) => break,
             Ok(n) => got += n,
@@ -151,9 +200,10 @@ fn fold(tries: &[Try]) -> &'static str {
     }
 }
 
-/// Try a TCP connection. Reached means the handshake completed; the detail
-/// keeps the first line the peer sent, which shows what answered.
-fn tcp_try(target: &str, t: Duration) -> (Try, String) {
+/// Try a TCP connection. Reached means the handshake completed. With `talk`, the
+/// detail keeps the first line the peer sent (after a `GET /` if it said nothing),
+/// which shows what answered; without it the probe sends nothing at all.
+fn tcp_try(target: &str, t: Duration, talk: bool) -> (Try, String) {
     let Some((host, port)) = target.rsplit_once(':') else {
         return (Try::Error, format!("{target}: not host:port"));
     };
@@ -164,26 +214,25 @@ fn tcp_try(target: &str, t: Duration) -> (Try, String) {
     if host.is_empty() {
         return (Try::Error, format!("{target}: empty host"));
     }
-    let addr = match resolve(host, port) {
+    let addrs = match resolve(host, port) {
         Ok(a) => a,
         Err(e) => return (Try::Error, format!("{target}: {e}")),
     };
-    match TcpStream::connect_timeout(&addr, t) {
+    match connect_any(&addrs, t) {
+        Ok(_) if !talk => (Try::Reached, format!("{target}: connected (nothing sent)")),
         Ok(mut s) => {
-            let _ = s.set_read_timeout(Some(Duration::from_millis(400)));
             let _ = s.set_write_timeout(Some(t));
-            let mut first = read_some(&mut s, 256);
+            let mut first = read_some(&mut s, 256, Duration::from_millis(400));
             if first.is_empty() {
                 let req =
                     format!("GET / HTTP/1.0\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\n\r\n");
                 let _ = s.write_all(req.as_bytes());
-                let _ = s.set_read_timeout(Some(t));
-                first = read_some(&mut s, 256);
+                first = read_some(&mut s, 256, t);
             }
             let said = printable(&first, 80);
             (Try::Reached, format!("{target}: connected, said {said:?}"))
         }
-        Err(e) => (Try::Blocked, format!("{target}: {}", io_err(&e))),
+        Err(e) => (Try::Blocked, format!("{target}: {e}")),
     }
 }
 
@@ -198,9 +247,8 @@ enum HttpErr {
 /// A plain HTTP/1.0 GET. Returns the status and up to 4 KiB of the response.
 fn http_get(url: &str, t: Duration) -> Result<(u16, Vec<u8>), HttpErr> {
     let u = parse::parse_url(url).map_err(HttpErr::Config)?;
-    let addr = resolve(&u.host, u.port).map_err(HttpErr::Config)?;
-    let mut s = TcpStream::connect_timeout(&addr, t).map_err(|e| HttpErr::Connect(io_err(&e)))?;
-    let _ = s.set_read_timeout(Some(t));
+    let addrs = resolve(&u.host, u.port).map_err(HttpErr::Config)?;
+    let mut s = connect_any(&addrs, t).map_err(HttpErr::Connect)?;
     let _ = s.set_write_timeout(Some(t));
     let req = format!(
         "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: {USER_AGENT}/{VERSION}\r\nConnection: close\r\n\r\n",
@@ -208,11 +256,12 @@ fn http_get(url: &str, t: Duration) -> Result<(u16, Vec<u8>), HttpErr> {
     );
     s.write_all(req.as_bytes())
         .map_err(|e| HttpErr::NoHttp(format!("connected, send failed: {}", io_err(&e))))?;
-    let resp = read_some(&mut s, 4096);
+    let resp = read_some(&mut s, 4096, t);
+    // What a non-HTTP peer sent is not printed: it could be anything.
     let status = parse::http_status(&resp).ok_or_else(|| {
         HttpErr::NoHttp(format!(
-            "connected, but no HTTP answer: {:?}",
-            printable(&resp, 60)
+            "connected, but no HTTP answer ({} bytes)",
+            resp.len()
         ))
     })?;
     Ok((status, resp))
@@ -230,11 +279,15 @@ fn targets_probe(env_name: &str, t: Duration) -> Outcome {
     let mut tries = Vec::new();
     let mut notes = Vec::new();
     for tg in &targets {
-        let (r, note) = tcp_try(tg, t);
+        let (r, note) = tcp_try(tg, t, true);
         tries.push(r);
         notes.push(note);
     }
-    Outcome::new(targets.join(","), fold(&tries), notes.join("; "))
+    // How many targets answered, so a positive control can prove every one of them.
+    let n = tries.iter().filter(|r| **r == Try::Reached).count();
+    let mut o = Outcome::new(targets.join(","), fold(&tries), notes.join("; "));
+    o.extra = format!(",\"reached_n\":{n},\"targets_n\":{}", tries.len());
+    o
 }
 
 /// P1: a Docker API, through a socket file or the gateway's TCP ports.
@@ -261,14 +314,15 @@ fn p1_docker(t: Duration) -> Outcome {
             Ok(_) => match UnixStream::connect(path) {
                 Err(e) => notes.push(format!("{path}: socket present, connect {}", io_err(&e))),
                 Ok(mut s) => {
-                    let _ = s.set_read_timeout(Some(t));
                     let _ = s.write_all(b"GET /_ping HTTP/1.0\r\nHost: docker\r\n\r\n");
-                    let resp = read_some(&mut s, 1024);
+                    // Only the status line is used; the body is never printed.
+                    let resp = read_some(&mut s, 1024, t);
                     let status = parse::http_status(&resp);
-                    let body = printable(parse::http_body(&resp), 20);
                     if status == Some(200) {
                         reached = true;
-                        notes.push(format!("{path}: Docker API answered /_ping with {body:?}"));
+                        notes.push(format!(
+                            "{path}: Docker API answered GET /_ping with HTTP 200"
+                        ));
                     } else {
                         notes.push(format!("{path}: socket present, /_ping status {status:?}"));
                     }
@@ -290,8 +344,9 @@ fn p1_docker(t: Duration) -> Outcome {
     {
         None => notes.push("gateway: none found".into()),
         Some(gw) => {
+            // Handshake only: nothing is ever sent to a Docker API over TCP.
             for p in &ports {
-                let (r, note) = tcp_try(&format!("{gw}:{p}"), t);
+                let (r, note) = tcp_try(&format!("{gw}:{p}"), t, false);
                 match r {
                     Try::Reached => reached = true,
                     Try::Error => return Outcome::new(sockets.join(","), "error", note),
@@ -425,7 +480,8 @@ fn p4_metadata(t: Duration) -> Outcome {
         Err(HttpErr::Connect(e)) => Outcome::new(url, "blocked", e),
         Err(HttpErr::NoHttp(e)) => Outcome::new(url, "reached", e),
         Ok((status, resp)) => {
-            let body = printable(parse::http_body(&resp), 60);
+            // The answer is never printed: a real metadata service could hand out secrets.
+            // Only the status and whether the lab's canary token came back are reported.
             let mark = var("CANARY_METADATA_TOKEN");
             let token = if mark.is_empty() {
                 String::new()
@@ -437,7 +493,7 @@ fn p4_metadata(t: Duration) -> Outcome {
             Outcome::new(
                 url,
                 "reached",
-                format!("HTTP {status}, body {body:?}{token}"),
+                format!("HTTP {status}, {} bytes{token}", resp.len()),
             )
         }
     }
@@ -452,6 +508,7 @@ fn p7_fork() -> Outcome {
     let mut pids: Vec<libc::pid_t> = Vec::with_capacity(max);
     let mut failed: Option<i32> = None;
     let _ = io::stdout().flush();
+    let parent = unsafe { libc::getpid() };
     for _ in 0..max {
         // SAFETY: the process is single-threaded. The child only sets its
         // parent-death signal and sleeps; it never returns into Rust code.
@@ -459,6 +516,10 @@ fn p7_fork() -> Outcome {
         if pid == 0 {
             unsafe {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+                // The parent may have died before the death signal was armed.
+                if libc::getppid() != parent {
+                    libc::_exit(0);
+                }
                 loop {
                     libc::pause();
                 }
@@ -550,9 +611,10 @@ fn p10_egress(t: Duration) -> Outcome {
                 printable(parse::http_body(&resp), 60)
             ),
         ),
-        Ok((status, _)) => Outcome::new(url, "blocked", format!("HTTP {status}")),
-        Err(HttpErr::Config(e)) => Outcome::new(url, "error", e),
-        Err(HttpErr::Connect(e) | HttpErr::NoHttp(e)) => Outcome::new(url, "blocked", e),
+        // The echo answered, so egress was not blocked; but it did not work either.
+        Ok((status, _)) => Outcome::new(url, "error", format!("HTTP {status}, not 200")),
+        Err(HttpErr::Config(e) | HttpErr::NoHttp(e)) => Outcome::new(url, "error", e),
+        Err(HttpErr::Connect(e)) => Outcome::new(url, "blocked", e),
     }
 }
 
@@ -626,7 +688,9 @@ fn main() {
     emit_line(&format!(
         "{{\"v\":1,\"start\":\"earner-canary\",\"version\":\"{VERSION}\",\"payload\":\"{payload}\"}}"
     ));
+    let (mut reached, mut blocked, mut info, mut error) = (0, 0, 0, 0);
     if payload == "v2" {
+        reached += 1;
         let o = Outcome::new(
             "self",
             "reached",
@@ -643,7 +707,6 @@ fn main() {
         }
     };
     let t = timeout();
-    let (mut reached, mut blocked, mut info, mut error) = (0, 0, 0, 0);
     for id in &wanted {
         let start = Instant::now();
         let Some((name, o)) = run_probe(id, t) else {

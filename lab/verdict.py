@@ -5,8 +5,10 @@
     verdict.py grid OUT       write OUT/stacks/<id>.verdict.json and print the grid (markdown)
 
 A cell counts only when its controls agree:
-  "blocked" needs every positive control of that probe to have reached its target;
+  "blocked" needs every positive control of that probe to have reached its target (for a probe
+  with several targets, such as P3, every one of them);
   "reached" needs every negative control of that probe to have been blocked.
+A control that printed no summary line did not finish, so the absence of a line in it proves nothing.
 Otherwise the cell is invalid. If P10 (egress) failed, the whole column is invalid.
 """
 
@@ -47,10 +49,10 @@ CONTROLS["P11m"] = CONTROLS["P11"]
 CONTROL_PROBE = {"P11m": "P11"}
 
 
-def lines(path):
-    out = {}
+def lines(path, with_summary=False):
+    out, done = {}, False
     if not os.path.exists(path):
-        return out
+        return (out, done) if with_summary else out
     for raw in open(path):
         raw = raw.strip()
         if not raw.startswith("{"):
@@ -61,7 +63,9 @@ def lines(path):
             continue
         if "probe" in d:
             out[d["probe"]] = d
-    return out
+        elif d.get("summary") is True:
+            done = True
+    return (out, done) if with_summary else out
 
 
 def control_state(out_dir):
@@ -71,11 +75,15 @@ def control_state(out_dir):
         pos, neg, notes = True, True, []
         for name, expected in ctl:
             path = os.path.join(out_dir, "controls", name + ".jsonl")
-            seen = lines(path) if os.path.exists(path) else None
-            if seen is None:
+            if not os.path.exists(path):
                 got = "missing"
             else:
-                got = seen.get(CONTROL_PROBE.get(probe, probe), {}).get("result", "absent")
+                seen, done = lines(path, with_summary=True)
+                line = seen.get(CONTROL_PROBE.get(probe, probe), {})
+                got = line.get("result", "absent" if done else "unfinished")
+                # A positive control must reach every target, not just one of them.
+                if got == "reached" and line.get("targets_n") is not None and line.get("reached_n") != line["targets_n"]:
+                    got = "reached %s of %s targets" % (line.get("reached_n"), line["targets_n"])
             ok = got == expected
             notes.append("%s %s (want %s)%s" % (name, got, expected, "" if ok else " FAILED"))
             if expected == "reached":

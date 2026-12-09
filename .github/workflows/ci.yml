@@ -31,7 +31,7 @@ jobs:
         run: |
           cargo build --locked --release --target x86_64-unknown-linux-musl
           bin=target/x86_64-unknown-linux-musl/release/earner-canary
-          file "$bin" | tee /dev/stderr | grep -q 'statically linked'
+          file "$bin" | tee /dev/stderr | grep -Eq '(statically|static-pie) linked'
           size=$(stat -c %s "$bin"); echo "size $size bytes"
           test "$size" -le 2097152
       - name: Every line is JSON, and the summary counts them

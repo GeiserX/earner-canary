@@ -8,6 +8,8 @@
   and `.github/scripts/verdict-selftest.py` proves it. A new probe needs both controls and a self-test.
 - `lab/` runs only in a throwaway VM or box. `lab/guard.sh` must stay the first thing applied, and every
   decoy stays inside a network namespace. Never point a probe at a real network, tailnet or metadata service.
-- Public results name no other project. Profiles of other stacks stay out of this repo.
+- Public results name no third-party project. The one named stack is CashPilotClub, this author's own
+  project and the subject of the comparison; its profile is `lab/stacks/A-cashpilotclub.sh`. Profiles
+  of other projects' stacks stay out of this repo.
 - Releases: bump `Cargo.toml`, add a `CHANGELOG.md` entry, tag `vX.Y.Z`. Images are semver only, never `latest`.
 - Tests: `cargo test`, `cargo clippy -- -D warnings`, `shellcheck -x run.sh lab/*.sh`.

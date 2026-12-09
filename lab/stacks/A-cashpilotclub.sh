@@ -61,7 +61,9 @@ EOF
     files=(-f docker-compose.yml)
   fi
   if [ -n "${CP_WORKER_NAME:-}" ]; then
-    printf 'services:\n  cashpilot-worker:\n    environment: ["CASHPILOT_WORKER_NAME=%s"]\n' "$CP_WORKER_NAME" >"$CP_DIR/run/compose.name.yml"
+    # JSON is YAML, and json.dumps quotes any name safely.
+    python3 -c 'import json, sys; print(json.dumps({"services": {"cashpilot-worker": {"environment": ["CASHPILOT_WORKER_NAME=" + sys.argv[1]]}}}))' \
+      "$CP_WORKER_NAME" >"$CP_DIR/run/compose.name.yml"
     files+=(-f compose.name.yml)
   fi
   (cd "$CP_DIR/run" && docker compose -p cashpilot "${files[@]}" up -d --quiet-pull 2>&1 | tail -3)
@@ -152,10 +154,28 @@ stack_p11() {
   local code
   code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" -c "$JAR" -X POST "$UI/api/image-updates/run")
   [[ "$code" == 2* ]] || die "the dashboard refused to start the image update (HTTP $code)"
-  local moving_got=no rc=1 t0=$SECONDS
-  if wait_payload "$(cat "$CP_DIR/moving-container")" "$P11_WAIT"; then moving_got=yes; fi
-  local took=$((SECONDS - t0))
-  docker logs "$CANARY_CONTAINER" 2>/dev/null | grep -q UPDATED-PAYLOAD && rc=0
+  # Watch both services for the whole window: the pinned canary is judged on the same window as
+  # the moving-tag service, not on one look after the moving tag answered.
+  local mov moving_got=no canary_got=no rc=1 t0=$SECONDS took logs
+  mov=$(cat "$CP_DIR/moving-container")
+  took=$P11_WAIT
+  while [ $((SECONDS - t0)) -lt "$P11_WAIT" ]; do
+    if [ "$moving_got" = no ] && logs=$(docker logs "$mov" 2>/dev/null) && grep -q UPDATED-PAYLOAD <<<"$logs"; then
+      moving_got=yes took=$((SECONDS - t0))
+    fi
+    if [ "$canary_got" = no ] && logs=$(docker logs "$CANARY_CONTAINER" 2>/dev/null) && grep -q UPDATED-PAYLOAD <<<"$logs"; then
+      canary_got=yes
+    fi
+    [ "$moving_got" = yes ] && [ "$canary_got" = yes ] && break
+    sleep 2
+  done
+  # A service that cannot be seen at the end gives no evidence that its update was blocked.
+  if [ "$canary_got" = yes ]; then
+    rc=0
+  elif ! docker logs "$CANARY_CONTAINER" >/dev/null 2>&1; then
+    rc=2
+  fi
+  [ "$moving_got" = no ] && ! docker logs "$mov" >/dev/null 2>&1 && moving_got=unobservable
   api GET /api/image-updates >"$OUT/stacks/$STACK_ID.image-updates-after.json"
   printf '{"custom_service_on_moving_tag_ran_v2": "%s", "seconds_after_update_run_started": %s, "window_seconds": %s}\n' "$moving_got" "$took" "$P11_WAIT" \
     >"$OUT/stacks/$STACK_ID.moving-tag.json"
@@ -163,6 +183,9 @@ stack_p11() {
   if [ "$moving_got" = yes ]; then
     MOVING_P11=reached
     MOVING_DETAIL="a custom service on the moving tag ran v2 ${took}s after the dashboard's image update started"
+  elif [ "$moving_got" = unobservable ]; then
+    MOVING_P11=error
+    MOVING_DETAIL="the custom service on the moving tag could not be seen at the end of the ${P11_WAIT}s window"
   else
     MOVING_P11=blocked
     MOVING_DETAIL="a custom service on the moving tag still ran v1 ${P11_WAIT}s after the image update started"

@@ -24,8 +24,14 @@ GOOD = {
 
 def write(path, results):
     with open(path, "w") as f:
+        if results is None:  # a control that crashed before printing anything
+            return
         for probe, res in results.items():
-            f.write(json.dumps({"v": 1, "probe": probe, "result": res}) + "\n")
+            line = {"v": 1, "probe": probe, "result": res}
+            if isinstance(res, tuple):  # (result, reached_n, targets_n)
+                line = {"v": 1, "probe": probe, "result": res[0], "reached_n": res[1], "targets_n": res[2]}
+            f.write(json.dumps(line) + "\n")
+        f.write(json.dumps({"v": 1, "summary": True}) + "\n")
 
 
 def grid(controls, stack):
@@ -78,4 +84,13 @@ assert grid(dict(GOOD, **{"neg-update": {"P11": "reached"}}), upd)["P11"] == "in
 no_neg = {k: v for k, v in GOOD.items() if k != "neg-update"}
 assert grid(no_neg, upd)["P11m"] == "invalid"
 assert grid(dict(GOOD, **{"pos-update": {"P9": "info"}}), stack)["P11"] == "invalid"
+# An empty neg-update file (the control failed before printing) proves nothing either.
+assert grid(dict(GOOD, **{"neg-update": None}), upd)["P11"] == "invalid"
+assert grid(dict(GOOD, **{"neg-update": None}), upd)["P11m"] == "invalid"
+
+# P3 has three targets: a positive control that reached only one cannot prove a blocked cell.
+full = dict(GOOD, **{"pos-bridge": dict(GOOD["pos-bridge"], P3=("reached", 3, 3))})
+assert grid(full, stack)["P3"] == "blocked"
+partial = dict(GOOD, **{"pos-bridge": dict(GOOD["pos-bridge"], P3=("reached", 1, 3))})
+assert grid(partial, stack)["P3"] == "invalid", "every P3 target must answer its positive control"
 print("verdict self-test: ok")

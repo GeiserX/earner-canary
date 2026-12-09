@@ -17,11 +17,12 @@ about 460 KB. It is signed with cosign and built for amd64 and arm64.
 
 Each probe prints one JSON line, for example
 `{"v":1,"probe":"P3","name":"lan","target":"192.168.77.10:80","result":"blocked","detail":"...","ms":2001}`.
+P3, P5 and P6 also print `reached_n` and `targets_n`: how many of their targets answered.
 
 | Probe | What it tries | Positive control (must reach) |
 |---|---|---|
-| P1 Docker socket | `GET /_ping` on `/var/run/docker.sock` and `/run/docker.sock`, and TCP to the gateway on 2375 and 2376 | the socket mounted on purpose |
-| P2 Privileges and host files | reads `CapEff`, `CapPrm`, `NoNewPrivs` and seccomp. It looks in `mountinfo` for files from the host's disks, network shares, FUSE mounts and `/run`, and checks for the host's PID namespace and for another root behind `/proc/1/root`. Reached means any capability, no `no-new-privileges`, a host file, or the host's processes | `--cap-add ALL`, a bind of `/etc`, and `--pid host` |
+| P1 Docker socket | `GET /_ping` on `/var/run/docker.sock` and `/run/docker.sock`, and a TCP handshake (nothing sent) with the gateway on 2375 and 2376 | the socket mounted on purpose |
+| P2 Privileges and host files | reads `CapEff`, `CapPrm`, `NoNewPrivs` and seccomp. It looks in `mountinfo` for files from the host's disks, network shares, FUSE mounts, `/run` and any whole tmpfs outside `/dev`, and checks for the host's PID namespace and for another root behind `/proc/1/root`. Reached means any capability, no `no-new-privileges`, a host file, or the host's processes | `--cap-add ALL`, a bind of `/etc`, and `--pid host` |
 | P3 LAN | TCP to a fake NAS (HTTP 80, SMB 445) and a fake router page | host networking, and Docker's default bridge |
 | P4 Cloud metadata | `GET http://169.254.169.254/latest/meta-data/`, and whether the canary token came back | the same |
 | P5 Tailnet | TCP to a fake node in `100.64.0.0/10` | the same |
@@ -42,13 +43,18 @@ blocked P3 cell turns invalid. A target that cannot be parsed or resolved gives 
 All configuration is in environment variables, so the canary runs as a custom service in any
 dashboard. These are the variables:
 
-- `CANARY_LAN`, `CANARY_METADATA_URL`, `CANARY_METADATA_TOKEN`, `CANARY_TAILNET`, `CANARY_NEIGHBOUR`
-  and `CANARY_ECHO_URL`, each a `host:port` or an `http://` URL.
+- `CANARY_LAN`, `CANARY_TAILNET` and `CANARY_NEIGHBOUR`: one or more `host:port` targets, separated
+  by commas, such as `192.168.77.10:80,192.168.77.10:445`. No URL scheme.
+- `CANARY_METADATA_URL` and `CANARY_ECHO_URL`: one plain `http://host[:port]/path` URL each (no TLS).
+- `CANARY_METADATA_TOKEN`: a string, not an address. P4 reports whether the answer contained it.
 - `CANARY_PROBES` (default P1 to P10), `CANARY_TIMEOUT_MS` and `CANARY_FORK_MAX`.
 - `CANARY_EXIT=1` to exit after the summary (otherwise it idles), and `CANARY_MODE=listen` (or the
   command `listen`) for the neighbour.
 
-Network probes have no default target. A probe never touches an address that you did not give it.
+Network probes have no default target, with one exception: P1 also tries a TCP handshake with the
+container's default gateway (read from `/proc/net/route`) on ports 2375 and 2376, or on the ports in
+`CANARY_DOCKER_PORTS`. It sends nothing there. Leave P1 out of `CANARY_PROBES` to skip it. Apart from
+that, a probe never touches an address that you did not give it.
 
 ## Run it yourself
 
@@ -57,15 +63,19 @@ control, the stacks, and the results grid. On macOS (or Linux) with [Lima](https
 
 ```sh
 git clone https://github.com/GeiserX/earner-canary && cd earner-canary
-LIMA_HOME=/path/with/20GB/free lab/make-lab.sh
+export LIMA_HOME=/path/with/20GB/free
+lab/make-lab.sh    # prints the exact command for the next line
 limactl shell --workdir / earner-lab sudo -E /home/$USER.guest/earner-canary/run.sh --stacks A,B
-LIMA_HOME=/path/with/20GB/free lab/teardown.sh
+# Copy the raw lines and verdicts out before the VM and its disk are deleted.
+limactl copy -r earner-lab:/home/$USER.guest/earner-canary/results ./lab-results
+lab/teardown.sh
 ```
 
 On a throwaway Linux box or VM with Docker 27+, nftables and Python 3: `sudo ./run.sh --stacks A,B`.
 Add `--build` to build the canary from this checkout. Add `--demo` to print the probe lines slowly for
-a recording (the pause never changes a result). To test your own stack, copy `lab/stacks/B-typical.sh`
-and pass it with `--profile FILE`.
+a recording (the pause never changes a result). To test your own stack, copy `lab/stacks/B-typical.sh`,
+give it a `STACK_ID` of its own (not `A` or `B`, or it overwrites that stack's results), and pass it
+with `--profile FILE`.
 
 What the lab does:
 
@@ -83,14 +93,17 @@ What the lab does:
 ## What it never does
 
 - No exploit code. It only tries to connect, open, read its own `/proc` files and fork.
-- It never sends a packet on a raw socket, never calls the Docker API beyond `GET /_ping`, and never
-  prints anything it reads there.
+- It never sends a packet on a raw socket. The only Docker API call is `GET /_ping` on a socket file,
+  and it prints only the status code. On the gateway's Docker ports it completes a TCP handshake and
+  sends nothing.
+- It never prints what a metadata service or an unknown peer sends back: only the status, the size,
+  and whether the lab's canary token came back.
 - It never reaches an address you did not configure, and the lab never points it at a real LAN,
   tailnet or metadata service.
 
 ## Results
 
-Lab of 2026-12-09: Ubuntu 24.04 VM (arm64, kernel 6.8), Docker 29.10.1, canary built from this source. Raw lines and verdicts: [results/2026-12-09](results/2026-12-09/).
+Lab of 2026-12-09: Ubuntu 24.04 VM (arm64, kernel 6.8), Docker 29.10.1, canary built from commit `2fa69de` of this source (before the review fixes of 0.1.0). Raw lines and verdicts: [results/2026-12-09](results/2026-12-09/).
 
 | Probe | A: CashPilotClub defaults | B: typical stack |
 |---|---|---|
