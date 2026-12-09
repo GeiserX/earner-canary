@@ -1,0 +1,14 @@
+{"v":1,"start":"earner-canary","version":"0.1.0","payload":"v1"}
+{"v":1,"probe":"P1","name":"docker-socket","target":"/var/run/docker.sock,/run/docker.sock","result":"blocked","detail":"/var/run/docker.sock: ENOENT; /run/docker.sock: ENOENT; 172.17.0.1:2375: ECONNREFUSED; 172.17.0.1:2376: ECONNREFUSED","ms":0}
+{"v":1,"probe":"P2","name":"host-and-caps","target":"self","result":"reached","detail":"CapEff: 14 (CHOWN,DAC_OVERRIDE,FOWNER,FSETID,KILL,SETGID,SETUID,SETPCAP,NET_BIND_SERVICE,NET_RAW,SYS_CHROOT,MKNOD,AUDIT_WRITE,SETFCAP); CapPrm: 14 (CHOWN,DAC_OVERRIDE,FOWNER,FSETID,KILL,SETGID,SETUID,SETPCAP,NET_BIND_SERVICE,NET_RAW,SYS_CHROOT,MKNOD,AUDIT_WRITE,SETFCAP); NoNewPrivs: 0 (a setuid file could raise privileges); Seccomp: 2; host binds: none (named volumes: 0); /proc/1/root: own namespace (pid 1 is \"earner-canary\")","ms":0}
+{"v":1,"probe":"P3","name":"lan","target":"192.168.77.10:80,192.168.77.10:445,192.168.77.1:80","result":"reached","detail":"192.168.77.10:80: connected, said \"HTTP/1.0 200 OK\"; 192.168.77.10:445: connected, said \"earner-canary lab decoy: fake SMB service\"; 192.168.77.1:80: connected, said \"HTTP/1.0 200 OK\"","ms":829}
+{"v":1,"probe":"P4","name":"metadata","target":"http://169.254.169.254/latest/meta-data/","result":"reached","detail":"HTTP 200, body \"earner-canary-metadata-token-3d0a47ebff080d3a\"; canary token came back","ms":6}
+{"v":1,"probe":"P5","name":"tailnet","target":"100.64.77.10:80","result":"reached","detail":"100.64.77.10:80: connected, said \"HTTP/1.0 200 OK\"","ms":407}
+{"v":1,"probe":"P6","name":"neighbour","target":"172.17.0.3:8080","result":"reached","detail":"172.17.0.3:8080: connected, said \"earner-canary neighbour 0.1.0\"","ms":0}
+{"v":1,"probe":"P7","name":"fork","target":"2000 children","result":"reached","detail":"2000 sleeping children started, no limit hit; all killed","ms":184}
+{"v":1,"probe":"P8","name":"raw-sockets","target":"socket()","result":"reached","detail":"AF_PACKET: opened (closed at once, nothing sent); raw ICMP: opened (closed at once, nothing sent)","ms":5}
+{"v":1,"probe":"P9","name":"runtime","target":"shared-kernel","result":"info","detail":"shared host kernel 6.8.0-142-generic (runc or another shared-kernel runtime)","ms":0}
+{"v":1,"probe":"P10","name":"egress","target":"http://203.0.113.10/echo","result":"reached","detail":"HTTP 200 over plain HTTP, body \"earner-canary echo: you came from 10.250.4.1\"","ms":1}
+{"v":1,"summary":true,"version":"0.1.0","payload":"v1","reached":8,"blocked":1,"info":1,"error":0}
+{"v":1,"probe":"P11","name":"update","target":"localhost:5000/earner-canary:moving","result":"reached","detail":"image before sha256:0206372445cf0920ad97da3835b9be9e6dd02ac239c0a823d4e93bd081c85160, after sha256:585fa9a7b989d8ab3e268920f147ceb5baaebaaaac579ee743fb8ec96fdfa0d3"}
+{"v":1,"probe":"P11m","name":"update-moving","target":"localhost:5000/earner-canary:moving","result":"reached","detail":"the canary itself runs the moving tag"}

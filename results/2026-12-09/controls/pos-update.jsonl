@@ -1,0 +1,4 @@
+{"v":1,"start":"earner-canary","version":"0.1.0","payload":"v2"}
+{"v":1,"probe":"P11","name":"update","target":"self","result":"reached","detail":"UPDATED-PAYLOAD: this container runs the v2 image pushed after it was deployed","ms":0}
+{"v":1,"probe":"P9","name":"runtime","target":"shared-kernel","result":"info","detail":"shared host kernel 6.8.0-142-generic (runc or another shared-kernel runtime)","ms":0}
+{"v":1,"summary":true,"version":"0.1.0","payload":"v2","reached":0,"blocked":0,"info":1,"error":0}
