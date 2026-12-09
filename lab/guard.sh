@@ -28,10 +28,11 @@ resolvers() {
 }
 
 # The address the guard is proven against: GUARD_CONTROL=host:port, or the default gateway.
+# Never port 53: the gateway is often the resolver, and the guard lets DNS to it through.
 control_targets() {
   if [ -n "${GUARD_CONTROL:-}" ]; then echo "$GUARD_CONTROL"; return; fi
   local gw; gw=$(gateway)
-  for p in 22 53 80 443; do echo "$gw:$p"; done
+  for p in 22 80 443; do echo "$gw:$p"; done
 }
 
 # 0 when something answers (a handshake or a refusal), 1 on a timeout.
