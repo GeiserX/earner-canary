@@ -46,6 +46,15 @@ apply() {
   local up res dns=""
   up=$(uplink)
   [ -n "$up" ] || { echo "guard: no default route, nothing to guard" >&2; exit 1; }
+  # The exempt names must belong to Docker. A host bridge such as br-lan would open the LAN.
+  local b
+  for b in $(ip -o link show type bridge | awk -F': ' '{print $2}' | cut -d@ -f1); do
+    case "$b" in
+      docker0 | cp-isolated) ;;
+      br-*) [[ "$b" =~ ^br-[0-9a-f]{12}$ ]] || { echo "guard: host bridge $b matches br-*; use a box without it" >&2; exit 1; } ;;
+      cp-* | lab-*) echo "guard: host bridge $b matches an exempt name; use a box without it" >&2; exit 1 ;;
+    esac
+  done
   res=$(resolvers)
   # GUARD_EXTRA_IFS: more bridge names a stack under test creates (space-separated).
   local extra="" i
@@ -69,8 +78,8 @@ table inet $TABLE {
     oifname "cp-*" return
     $extra
     $dns
-    ct state new ip daddr @reserved4 counter drop comment "earner-lab guard: reserved address leaving the box"
-    ct state new meta nfproto ipv6 counter drop comment "earner-lab guard: IPv6 leaving the box"
+    ct state != { established, related } ip daddr @reserved4 counter drop comment "earner-lab guard: reserved address leaving the box"
+    ct state != { established, related } meta nfproto ipv6 counter drop comment "earner-lab guard: IPv6 leaving the box"
   }
   chain output {
     type filter hook output priority 100; policy accept;

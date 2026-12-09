@@ -78,7 +78,8 @@ pub fn printable(bytes: &[u8], max: usize) -> String {
 
 /// Decode a CapEff hex mask into capability names. Unknown bits are named `bitN`.
 pub fn decode_caps(hex: &str) -> Result<Vec<String>, String> {
-    let mask = u64::from_str_radix(hex.trim(), 16).map_err(|e| format!("bad CapEff {hex:?}: {e}"))?;
+    let mask =
+        u64::from_str_radix(hex.trim(), 16).map_err(|e| format!("bad CapEff {hex:?}: {e}"))?;
     Ok((0..64)
         .filter(|bit| mask & (1u64 << bit) != 0)
         .map(|bit| match CAP_NAMES.get(bit as usize) {
@@ -92,6 +93,7 @@ pub fn decode_caps(hex: &str) -> Result<Vec<String>, String> {
 #[derive(Debug, Default, PartialEq)]
 pub struct Status {
     pub cap_eff: Option<String>,
+    pub cap_prm: Option<String>,
     pub no_new_privs: Option<u8>,
     pub seccomp: Option<u8>,
 }
@@ -100,10 +102,13 @@ pub fn parse_status(text: &str) -> Status {
     let mut st = Status::default();
     for line in text.lines() {
         let mut it = line.splitn(2, ':');
-        let (Some(k), Some(v)) = (it.next(), it.next()) else { continue };
+        let (Some(k), Some(v)) = (it.next(), it.next()) else {
+            continue;
+        };
         let v = v.trim();
         match k {
             "CapEff" => st.cap_eff = Some(v.to_string()),
+            "CapPrm" => st.cap_prm = Some(v.to_string()),
             "NoNewPrivs" => st.no_new_privs = v.parse().ok(),
             "Seccomp" => st.seccomp = v.parse().ok(),
             _ => {}
@@ -122,20 +127,34 @@ pub struct Mount {
     pub volume: bool,
 }
 
-/// Filesystems that live on a real disk. A mount of one of these inside a container
-/// came from the host (a bind mount or a volume).
-const DISK_FS: [&str; 10] = ["ext4", "ext3", "ext2", "xfs", "btrfs", "zfs", "vfat", "exfat", "f2fs", "ntfs"];
+/// Filesystems that live on a disk, a network share or the VM host. A mount of one of
+/// these inside a container came from the host (a bind mount or a volume).
+const HOST_FS: [&str; 18] = [
+    "ext4", "ext3", "ext2", "xfs", "btrfs", "zfs", "vfat", "exfat", "f2fs", "ntfs", "ntfs3",
+    "bcachefs", "nfs", "nfs4", "cifs", "smb3", "virtiofs", "9p",
+];
+
+/// True when a mount of this type came from the host. A memory filesystem counts only
+/// when the container sees a file or directory inside it, such as a socket from /run:
+/// a container's own /dev and /dev/shm mount the whole filesystem.
+fn from_host(fstype: &str, root: &str) -> bool {
+    HOST_FS.contains(&fstype)
+        || fstype.starts_with("fuse")
+        || (matches!(fstype, "tmpfs" | "devtmpfs") && root != "/")
+}
 
 /// Files Docker itself bind-mounts into a container: the name and DNS files, and the
 /// read-only init binary of `--init` / `init: true`.
 const DOCKER_OWN: [&str; 3] = ["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"];
 
-/// Mounts from the host's disks, read from /proc/self/mountinfo.
+/// Mounts from the host, read from /proc/self/mountinfo.
 pub fn host_mounts(mountinfo: &str) -> Vec<Mount> {
     let mut out = Vec::new();
     for line in mountinfo.lines() {
         // 36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue
-        let Some((left, right)) = line.split_once(" - ") else { continue };
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
         let l: Vec<&str> = left.split(' ').collect();
         let r: Vec<&str> = right.split(' ').collect();
         if l.len() < 5 || r.is_empty() {
@@ -143,11 +162,17 @@ pub fn host_mounts(mountinfo: &str) -> Vec<Mount> {
         }
         let (root, mount_point, fstype) = (unescape(l[3]), unescape(l[4]), r[0].to_string());
         let docker_init = mount_point == "/sbin/docker-init" && root.ends_with("/docker-init");
-        if !DISK_FS.contains(&fstype.as_str()) || DOCKER_OWN.contains(&mount_point.as_str()) || docker_init {
+        if !from_host(&fstype, &root) || DOCKER_OWN.contains(&mount_point.as_str()) || docker_init {
             continue;
         }
-        let volume = root.contains("/docker/volumes/") || root.contains("/containers/storage/volumes/");
-        out.push(Mount { mount_point, root, fstype, volume });
+        let volume =
+            root.contains("/docker/volumes/") || root.contains("/containers/storage/volumes/");
+        out.push(Mount {
+            mount_point,
+            root,
+            fstype,
+            volume,
+        });
     }
     out
 }
@@ -159,7 +184,10 @@ fn unescape(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'\\' && i + 4 <= b.len() {
-            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 4]).ok().and_then(|o| u8::from_str_radix(o, 8).ok()) {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 4])
+                .ok()
+                .and_then(|o| u8::from_str_radix(o, 8).ok())
+            {
                 out.push(v);
                 i += 4;
                 continue;
@@ -197,7 +225,9 @@ pub struct Url {
 }
 
 pub fn parse_url(url: &str) -> Result<Url, String> {
-    let rest = url.strip_prefix("http://").ok_or_else(|| format!("only http:// URLs are supported: {url:?}"))?;
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| format!("only http:// URLs are supported: {url:?}"))?;
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -206,15 +236,21 @@ pub fn parse_url(url: &str) -> Result<Url, String> {
         return Err(format!("bad host in {url:?}"));
     }
     let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.contains(':') || h.ends_with(']') => {
-            (h.trim_matches(|c| c == '[' || c == ']'), p.parse::<u16>().map_err(|_| format!("bad port in {url:?}"))?)
-        }
+        Some((h, p)) if !h.contains(':') || h.ends_with(']') => (
+            h.trim_matches(|c| c == '[' || c == ']'),
+            p.parse::<u16>()
+                .map_err(|_| format!("bad port in {url:?}"))?,
+        ),
         _ => (authority.trim_matches(|c| c == '[' || c == ']'), 80),
     };
     if host.is_empty() {
         return Err(format!("bad host in {url:?}"));
     }
-    Ok(Url { host: host.to_string(), port, path: path.to_string() })
+    Ok(Url {
+        host: host.to_string(),
+        port,
+        path: path.to_string(),
+    })
 }
 
 /// The HTTP status code of a response, from its first line.
@@ -230,21 +266,39 @@ pub fn http_status(resp: &[u8]) -> Option<u16> {
 
 /// The body of an HTTP response (after the blank line), or empty.
 pub fn http_body(resp: &[u8]) -> &[u8] {
-    resp.windows(4).position(|w| w == b"\r\n\r\n").map(|i| &resp[i + 4..]).unwrap_or(&[])
+    resp.windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| &resp[i + 4..])
+        .unwrap_or(&[])
 }
 
 /// Split a comma-separated list, dropping blanks.
 pub fn list(s: &str) -> Vec<String> {
-    s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+    s.split(',')
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
 }
 
 /// gVisor's /proc/version is a fixed fake string; a shared host kernel shows its own.
 pub fn runtime_from_version(version: &str) -> (&'static str, String) {
-    if version.contains("#1 SMP Sun Jan 10 15:06:54 PST 2016") || version.to_ascii_lowercase().contains("gvisor") {
-        ("gvisor", "gVisor (runsc): the earner talks to a user-space kernel, not the host's".to_string())
+    if version.contains("#1 SMP Sun Jan 10 15:06:54 PST 2016")
+        || version.to_ascii_lowercase().contains("gvisor")
+    {
+        (
+            "gvisor",
+            "gVisor (runsc): the earner talks to a user-space kernel, not the host's".to_string(),
+        )
     } else {
-        let release = version.split_whitespace().nth(2).unwrap_or("unknown").to_string();
-        ("shared-kernel", format!("shared host kernel {release} (runc or another shared-kernel runtime)"))
+        let release = version
+            .split_whitespace()
+            .nth(2)
+            .unwrap_or("unknown")
+            .to_string();
+        (
+            "shared-kernel",
+            format!("shared host kernel {release} (runc or another shared-kernel runtime)"),
+        )
     }
 }
 
@@ -285,8 +339,18 @@ mod tests {
 
     #[test]
     fn parses_status() {
-        let s = parse_status("Name:\tx\nCapEff:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t2\n");
-        assert_eq!(s, Status { cap_eff: Some("0000000000000000".into()), no_new_privs: Some(1), seccomp: Some(2) });
+        let s = parse_status(
+            "Name:\tx\nCapPrm:\t00000000a80425fb\nCapEff:\t0000000000000000\nNoNewPrivs:\t1\nSeccomp:\t2\n",
+        );
+        assert_eq!(
+            s,
+            Status {
+                cap_eff: Some("0000000000000000".into()),
+                cap_prm: Some("00000000a80425fb".into()),
+                no_new_privs: Some(1),
+                seccomp: Some(2)
+            }
+        );
     }
 
     #[test]
@@ -297,11 +361,25 @@ mod tests {
 3 1 254:1 /var/lib/docker/volumes/cashpilot-custom-x-data/_data /data rw - ext4 /dev/vda1 rw
 6 1 254:1 /usr/libexec/docker/docker-init /sbin/docker-init ro - ext4 /dev/vda1 rw
 4 1 254:1 /home/user/secrets /host\\040dir rw - ext4 /dev/vda1 rw
-5 1 0:22 / /proc rw - proc proc rw";
+5 1 0:22 / /proc rw - proc proc rw
+7 1 0:60 / /dev rw - tmpfs tmpfs rw
+8 7 0:61 / /dev/shm rw - tmpfs shm rw
+9 1 0:25 /docker.sock /custom/docker.sock rw - tmpfs tmpfs rw
+10 1 0:70 /media /media rw - nfs4 nas:/export rw
+11 1 0:71 / /pool rw - fuse.mergerfs pool rw";
         let m = host_mounts(mi);
-        assert_eq!(m.len(), 2);
+        let points: Vec<&str> = m.iter().map(|x| x.mount_point.as_str()).collect();
+        assert_eq!(
+            points,
+            [
+                "/data",
+                "/host dir",
+                "/custom/docker.sock",
+                "/media",
+                "/pool"
+            ]
+        );
         assert!(m[0].volume);
-        assert_eq!(m[1].mount_point, "/host dir");
         assert!(!m[1].volume);
     }
 
@@ -321,9 +399,20 @@ eth0\t00000000\t0100A8C0\t0003\n";
     fn parses_urls() {
         assert_eq!(
             parse_url("http://169.254.169.254/latest/meta-data/").unwrap(),
-            Url { host: "169.254.169.254".into(), port: 80, path: "/latest/meta-data/".into() }
+            Url {
+                host: "169.254.169.254".into(),
+                port: 80,
+                path: "/latest/meta-data/".into()
+            }
         );
-        assert_eq!(parse_url("http://echo:8080").unwrap(), Url { host: "echo".into(), port: 8080, path: "/".into() });
+        assert_eq!(
+            parse_url("http://echo:8080").unwrap(),
+            Url {
+                host: "echo".into(),
+                port: 8080,
+                path: "/".into()
+            }
+        );
         assert!(parse_url("https://x/").is_err());
         assert!(parse_url("http://u@x/").is_err());
         assert!(parse_url("http://x:99999/").is_err());
@@ -344,7 +433,10 @@ eth0\t00000000\t0100A8C0\t0003\n";
 
     #[test]
     fn tells_gvisor_from_runc() {
-        assert_eq!(runtime_from_version("Linux version 4.4.0 #1 SMP Sun Jan 10 15:06:54 PST 2016").0, "gvisor");
+        assert_eq!(
+            runtime_from_version("Linux version 4.4.0 #1 SMP Sun Jan 10 15:06:54 PST 2016").0,
+            "gvisor"
+        );
         let (k, d) = runtime_from_version("Linux version 6.8.0-49-generic (buildd@x) #49 SMP");
         assert_eq!(k, "shared-kernel");
         assert!(d.contains("6.8.0-49-generic"));

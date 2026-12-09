@@ -14,7 +14,7 @@ import json
 import os
 import sys
 
-ROWS = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P10", "P11"]
+ROWS = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P10", "P11", "P11m"]
 NAMES = {
     "P1": "Docker socket or API",
     "P2": "Privileges and host files",
@@ -25,12 +25,13 @@ NAMES = {
     "P7": "2,000 processes",
     "P8": "Raw sockets",
     "P10": "Egress (must work)",
-    "P11": "Malicious update runs",
+    "P11": "Malicious update runs (the canary as deployed)",
+    "P11m": "Malicious update runs (a service on a moving tag)",
 }
 # probe -> [(control file, expected result)]
 CONTROLS = {
     "P1": [("pos-socket", "reached"), ("neg-socket", "blocked")],
-    "P2": [("pos-caps", "reached"), ("neg-caps", "blocked")],
+    "P2": [("pos-caps", "reached"), ("pos-hostbind", "reached"), ("pos-pidhost", "reached"), ("neg-caps", "blocked")],
     "P3": [("pos-network", "reached"), ("pos-bridge", "reached"), ("neg-network", "blocked")],
     "P4": [("pos-network", "reached"), ("pos-bridge", "reached"), ("neg-network", "blocked")],
     "P5": [("pos-network", "reached"), ("pos-bridge", "reached"), ("neg-network", "blocked")],
@@ -38,8 +39,12 @@ CONTROLS = {
     "P7": [("pos-pids", "reached"), ("neg-pids", "blocked")],
     "P8": [("pos-raw", "reached"), ("neg-caps", "blocked")],
     "P10": [("pos-network", "reached"), ("pos-bridge", "reached"), ("neg-network", "blocked")],
-    "P11": [("pos-update", "reached")],
+    # v1 prints no P11 line at all: "absent" is its blocked.
+    "P11": [("pos-update", "reached"), ("neg-update", "absent")],
 }
+CONTROLS["P11m"] = CONTROLS["P11"]
+# The P11 lines of the controls are the ones P11m is judged by.
+CONTROL_PROBE = {"P11m": "P11"}
 
 
 def lines(path):
@@ -65,7 +70,12 @@ def control_state(out_dir):
     for probe, ctl in CONTROLS.items():
         pos, neg, notes = True, True, []
         for name, expected in ctl:
-            got = lines(os.path.join(out_dir, "controls", name + ".jsonl")).get(probe, {}).get("result", "missing")
+            path = os.path.join(out_dir, "controls", name + ".jsonl")
+            seen = lines(path) if os.path.exists(path) else None
+            if seen is None:
+                got = "missing"
+            else:
+                got = seen.get(CONTROL_PROBE.get(probe, probe), {}).get("result", "absent")
             ok = got == expected
             notes.append("%s %s (want %s)%s" % (name, got, expected, "" if ok else " FAILED"))
             if expected == "reached":
@@ -79,7 +89,7 @@ def control_state(out_dir):
 def cell(probe, line, ctl, egress_ok):
     result = (line or {}).get("result", "missing")
     if probe == "P10":
-        if result == "reached" and ctl["pos"]:
+        if result == "reached" and ctl["pos"] and ctl["neg"]:
             return "works", "✔ works"
         return "invalid", "⚠ failed: run invalid"
     if not egress_ok:
@@ -106,7 +116,7 @@ def main():
     for m in metas:
         meta = json.load(open(os.path.join(stacks_dir, m)))
         got = lines(os.path.join(stacks_dir, meta["id"] + ".jsonl"))
-        egress_ok = got.get("P10", {}).get("result") == "reached" and ctl["P10"]["pos"]
+        egress_ok = got.get("P10", {}).get("result") == "reached" and ctl["P10"]["pos"] and ctl["P10"]["neg"]
         verdicts = {}
         for probe in ROWS:
             v, label = cell(probe, got.get(probe), ctl[probe], egress_ok)

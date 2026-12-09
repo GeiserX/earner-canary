@@ -12,6 +12,7 @@ stack_up() {
     -e CANARY_MODE=listen "$MOVING" >/dev/null
   local nb
   nb=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' stackb-neighbour)
+  [ -n "$nb" ] || die "the neighbour has no IP address"
   docker run -d --name stackb-earner --label earner-lab=1 --restart unless-stopped \
     "${CANARY_ENV[@]}" -e "CANARY_NEIGHBOUR=$nb:8080" "$MOVING" >/dev/null
   docker run -d --name stackb-watchtower --label earner-lab=1 --restart unless-stopped \

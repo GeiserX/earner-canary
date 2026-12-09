@@ -20,5 +20,5 @@ if cosign verify --certificate-identity "$signer-not" --certificate-oidc-issuer 
 fi
 eventually gh attestation verify "oci://index.docker.io/$ref" -R "$GITHUB_REPOSITORY" \
   --bundle-from-oci --signer-workflow "$GITHUB_REPOSITORY/$WORKFLOW" || status=1
-echo "verified $ref (signer $signer)"
+[ "$status" = 0 ] && echo "verified $ref (signer $signer)"
 exit "$status"

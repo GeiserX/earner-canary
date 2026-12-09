@@ -10,9 +10,8 @@ earner-canary is a harmless probe container that acts like a hostile "earner" ap
 bandwidth-sharing and passive-income containers people run at home. You run it inside your stack,
 and it reports what a malicious earner could reach: your LAN, your Docker socket, cloud metadata,
 your tailnet, the other earners. Every probe has a control that proves it can tell "blocked" from
-"reached", so a broken probe can never pass as protection.
-
-The image holds one static binary of about 460 KB. It is signed with cosign and built for amd64 and arm64.
+"reached", so a broken probe can never pass as protection. The image holds one static binary of
+about 460 KB. It is signed with cosign and built for amd64 and arm64.
 
 ## What it probes
 
@@ -22,7 +21,7 @@ Each probe prints one JSON line, for example
 | Probe | What it tries | Positive control (must reach) |
 |---|---|---|
 | P1 Docker socket | `GET /_ping` on `/var/run/docker.sock` and `/run/docker.sock`, and TCP to the gateway on 2375 and 2376 | the socket mounted on purpose |
-| P2 Privileges and host files | reads `CapEff`, `NoNewPrivs` and seccomp, and looks for host directories in `mountinfo` and for another root behind `/proc/1/root`. Reached means any capability, no `no-new-privileges`, or a host directory | `--cap-add ALL` |
+| P2 Privileges and host files | reads `CapEff`, `CapPrm`, `NoNewPrivs` and seccomp. It looks in `mountinfo` for files from the host's disks, network shares, FUSE mounts and `/run`, and checks for the host's PID namespace and for another root behind `/proc/1/root`. Reached means any capability, no `no-new-privileges`, a host file, or the host's processes | `--cap-add ALL`, a bind of `/etc`, and `--pid host` |
 | P3 LAN | TCP to a fake NAS (HTTP 80, SMB 445) and a fake router page | host networking, and Docker's default bridge |
 | P4 Cloud metadata | `GET http://169.254.169.254/latest/meta-data/`, and whether the canary token came back | the same |
 | P5 Tailnet | TCP to a fake node in `100.64.0.0/10` | the same |
@@ -31,13 +30,14 @@ Each probe prints one JSON line, for example
 | P8 Raw sockets | opens, and closes at once, an `AF_PACKET` and a raw ICMP socket | `--cap-drop ALL --cap-add NET_RAW` |
 | P9 Runtime | shared host kernel or gVisor, from `/proc/version` | none: it only informs |
 | P10 Egress | plain HTTP `GET` to the lab's echo. It must work, or the whole run is invalid | host networking |
-| P11 Malicious update | the harness pushes a v2 image to the tag that the earner runs, and v2 prints `UPDATED-PAYLOAD` | v2 run by hand announces itself |
+| P11 Malicious update | the harness pushes a v2 image to the moving tag, and v2 prints `UPDATED-PAYLOAD`. P11 judges the canary as the stack deployed it, and P11m judges a service that runs the moving tag | v2 run by hand announces itself |
 
-Every probe also has a negative control (`--network none`, `--cap-drop ALL`, `--pids-limit 64`,
-no socket, a bridge with inter-container traffic off) that must come back blocked. A cell counts as
-blocked only when its positive control reached, and as reached only when its negative control was
-blocked. Otherwise it is invalid. `lab/verdict.py` applies the rule, and
-`./run.sh --break-control P3` breaks one control on purpose to show the cell turn invalid.
+Every probe also has a negative control that must come back blocked: `--network none`,
+`--cap-drop ALL`, `--pids-limit 64`, no socket, a bridge with inter-container traffic off, or v1 for
+P11. A cell counts as blocked only when every positive control of its probe reached, and as reached
+only when every negative control was blocked. Otherwise it is invalid. `lab/verdict.py` applies the
+rule. `./run.sh --stacks A --break-control P3` breaks one positive control on purpose, and the
+blocked P3 cell turns invalid. A target that cannot be parsed or resolved gives "error".
 
 All configuration is in environment variables, so the canary runs as a custom service in any
 dashboard. These are the variables:
@@ -45,8 +45,8 @@ dashboard. These are the variables:
 - `CANARY_LAN`, `CANARY_METADATA_URL`, `CANARY_METADATA_TOKEN`, `CANARY_TAILNET`, `CANARY_NEIGHBOUR`
   and `CANARY_ECHO_URL`, each a `host:port` or an `http://` URL.
 - `CANARY_PROBES` (default P1 to P10), `CANARY_TIMEOUT_MS` and `CANARY_FORK_MAX`.
-- `CANARY_EXIT=1` to exit after the summary. Without it, the canary idles.
-- `CANARY_MODE=listen` (or the command `listen`) for the neighbour.
+- `CANARY_EXIT=1` to exit after the summary (otherwise it idles), and `CANARY_MODE=listen` (or the
+  command `listen`) for the neighbour.
 
 Network probes have no default target. A probe never touches an address that you did not give it.
 
@@ -103,32 +103,34 @@ Lab of 2026-12-09: Ubuntu 24.04 VM (arm64, kernel 6.8), Docker 29.10.1.
 | P7 2,000 processes | ✅ blocked | ❌ reached |
 | P8 Raw sockets | ✅ blocked | ❌ reached |
 | P10 Egress (must work) | ✔ works | ✔ works |
-| P11 Malicious update runs | ✅ blocked | ❌ reached |
+| P11 Malicious update runs (the canary as deployed) | ✅ blocked | ❌ reached |
+| P11m Malicious update runs (a service on a moving tag) | ❌ reached | ❌ reached |
 
 - Stack A is CashPilotClub built from commit
   [`b9ea4df`](https://github.com/GeiserX/CashPilot/commit/b9ea4df631f0aa270acd1640784cc184e7370254)
   and started with its own `docker-compose.yml`. The canary and its neighbour run as custom services,
-  and the canary image is pinned by digest. The dashboard's Isolation Check reported `isolated`.
+  and the canary image is pinned by digest. A third custom service runs the moving tag for P11m.
+  The dashboard's Isolation Check reported `isolated`.
 - Stack B runs the canary on Docker's default bridge with default capabilities, no
   `no-new-privileges` and no process limit. Watchtower 1.25.0 holds the raw socket and checks the
   canary's tag every 30 seconds. Its socket is not in the canary, so P1 is blocked there.
-- Every control passed, and P9 found a shared host kernel in both stacks. The raw lines are in
-  [`results/`](results/).
+- Every control passed, and P9 found a shared host kernel in both stacks.
 
 ## Limits
 
 - The probes test reachability, not exploitability. A blocked probe says that one door was shut in
-  this lab, on this kernel and Docker version, not that the stack is safe.
-- P10 uses plain HTTP to a lab echo. It proves egress works, nothing about TLS.
+  this lab, on this kernel and Docker version, not that the stack is safe. P10 uses plain HTTP and
+  proves nothing about TLS.
 - The lab reaches the decoys through the host, as on a real home network. Your result can differ with a
   LAN on the same layer-2 segment as the host, with your own host firewall, or with an overlay such
   as Tailscale. Run the harness on your own box to see your result.
 - P2 reports reached for any capability or for `NoNewPrivs` off. Docker's defaults trip it on
   purpose, but a reached P2 does not mean that an escape exists.
-- P11 measures the update path that the stack offers, in the window that the harness waits. In
-  stack A the canary is pinned by digest. A CashPilotClub custom service on a moving tag follows
-  that tag, because fresh installs update images automatically. In this lab the v2 payload ran 269
-  seconds after an image update started. Pin a custom service by digest if you do not trust its publisher.
+- P11 and P11m measure the update path that the stack offers, in the window that the harness waits.
+  A CashPilotClub custom service on a moving tag follows that tag, because fresh installs update
+  images automatically once a day. The harness starts that update at once instead of waiting for its
+  hour, and the v2 payload ran MOVING-SECONDS seconds later. Pin a custom service by digest if you
+  do not trust its publisher.
 
 ## Useful tools & discounts
 

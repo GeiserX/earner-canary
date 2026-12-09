@@ -2,7 +2,7 @@
 """Print the canary's JSON lines as a readable table. --pause only slows the printing
 (for a screen recording); it never changes a result.
 
-    show.py [--pause SECONDS] [--only PROBE] FILE
+    show.py [--pause SECONDS] [--only PROBE[,PROBE]] FILE
 """
 
 import argparse
@@ -24,7 +24,7 @@ def main():
             d = json.loads(raw)
         except ValueError:
             continue
-        if "probe" not in d or (a.only and d["probe"] != a.only):
+        if "probe" not in d or (a.only and d["probe"] not in a.only.split(",")):
             continue
         res = d.get("result", "?")
         if d["probe"] == "P10" and res == "reached":

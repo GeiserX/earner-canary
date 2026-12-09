@@ -86,6 +86,7 @@ print(next((str(x["id"]) for x in w if isinstance(x,dict) and x.get("status")=="
   deploy "$nb_slug"
   NEIGHBOUR=$(container_of "$nb_slug")
   nb_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$NEIGHBOUR" | awk '{print $1}')
+  [ -n "$nb_ip" ] || die "the neighbour has no IP address"
   env=$(python3 -c 'import json, sys
 pairs = [a for a in sys.argv[2:] if a != "-e"]
 env = [{"key": p.split("=", 1)[0], "value": p.split("=", 1)[1], "secret": False} for p in pairs]
@@ -142,7 +143,9 @@ PY
 stack_p11() {
   # The daily image update, started now instead of at its hour: what a provider's push meets.
   api GET /api/image-updates >"$OUT/stacks/$STACK_ID.image-updates-before.json"
-  api POST /api/image-updates/run >/dev/null
+  local code
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" -c "$JAR" -X POST "$UI/api/image-updates/run")
+  [[ "$code" == 2* ]] || die "the dashboard refused to start the image update (HTTP $code)"
   local moving_got=no rc=1 t0=$SECONDS
   if wait_payload "$(cat "$CP_DIR/moving-container")" "$P11_WAIT"; then moving_got=yes; fi
   local took=$((SECONDS - t0))
@@ -151,6 +154,13 @@ stack_p11() {
   printf '{"custom_service_on_moving_tag_ran_v2": "%s", "seconds_after_update_run_started": %s, "window_seconds": %s}\n' "$moving_got" "$took" "$P11_WAIT" \
     >"$OUT/stacks/$STACK_ID.moving-tag.json"
   note "custom service on the moving tag ran v2: $moving_got (after ${took}s of the image update run)"
+  if [ "$moving_got" = yes ]; then
+    MOVING_P11=reached
+    MOVING_DETAIL="a custom service on the moving tag ran v2 ${took}s after the dashboard's image update started"
+  else
+    MOVING_P11=blocked
+    MOVING_DETAIL="a custom service on the moving tag still ran v1 ${P11_WAIT}s after the image update started"
+  fi
   return $rc
 }
 

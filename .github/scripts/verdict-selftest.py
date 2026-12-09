@@ -11,13 +11,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 VERDICT = os.path.join(ROOT, "lab", "verdict.py")
 GOOD = {
     "pos-socket": {"P1": "reached"}, "neg-socket": {"P1": "blocked"},
-    "pos-caps": {"P2": "reached"}, "neg-caps": {"P2": "blocked", "P8": "blocked"},
+    "pos-caps": {"P2": "reached"}, "pos-hostbind": {"P2": "reached"}, "pos-pidhost": {"P2": "reached"},
+    "neg-caps": {"P2": "blocked", "P8": "blocked"},
     "pos-network": {"P3": "reached", "P4": "reached", "P5": "reached", "P10": "reached"},
     "pos-bridge": {"P3": "reached", "P4": "reached", "P5": "reached", "P10": "reached"},
     "neg-network": {"P3": "blocked", "P4": "blocked", "P5": "blocked", "P10": "blocked"},
     "pos-icc": {"P6": "reached"}, "neg-icc": {"P6": "blocked"},
     "pos-pids": {"P7": "reached"}, "neg-pids": {"P7": "blocked"},
-    "pos-raw": {"P8": "reached"}, "pos-update": {"P11": "reached"},
+    "pos-raw": {"P8": "reached"}, "pos-update": {"P11": "reached"}, "neg-update": {"P9": "info"},
 }
 
 
@@ -40,7 +41,7 @@ def grid(controls, stack):
     return {p: x["verdict"] for p, x in v["probes"].items()}
 
 
-stack = {p: "blocked" for p in ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P11"]}
+stack = {p: "blocked" for p in ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P11", "P11m"]}
 stack["P10"] = "reached"
 stack["P9"] = "info"
 v = grid(GOOD, stack)
@@ -60,4 +61,21 @@ assert all(x == "invalid" for x in v.values()), v
 
 missing = {k: v for k, v in stack.items() if k != "P5"}
 assert grid(GOOD, missing)["P5"] == "invalid"
+
+# P10's negative control counts too: egress that "works" with no network proves nothing.
+bad_p10 = dict(GOOD, **{"neg-network": dict(GOOD["neg-network"], P10="reached")})
+v = grid(bad_p10, stack)
+assert all(x == "invalid" for x in v.values()), v
+
+# Each P2 positive control is required: a broken host-bind detector must invalidate blocked.
+assert grid(dict(GOOD, **{"pos-hostbind": {"P2": "blocked"}}), stack)["P2"] == "invalid"
+assert grid(dict(GOOD, **{"pos-pidhost": {"P2": "blocked"}}), stack)["P2"] == "invalid"
+
+# P11: v1 must print no P11 line, and a missing control file is a failure, not a pass.
+upd = dict(stack, P11="reached", P11m="reached")
+assert grid(GOOD, upd)["P11"] == "reached" and grid(GOOD, upd)["P11m"] == "reached"
+assert grid(dict(GOOD, **{"neg-update": {"P11": "reached"}}), upd)["P11"] == "invalid"
+no_neg = {k: v for k, v in GOOD.items() if k != "neg-update"}
+assert grid(no_neg, upd)["P11m"] == "invalid"
+assert grid(dict(GOOD, **{"pos-update": {"P9": "info"}}), stack)["P11"] == "invalid"
 print("verdict self-test: ok")

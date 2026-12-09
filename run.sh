@@ -41,6 +41,8 @@ while [ $# -gt 0 ]; do
 done
 
 OUT=${OUT:-$HERE/results/$(date -u +%Y-%m-%d)}
+# A second run on the same day must not mix with the first.
+rm -rf "$OUT/controls" "$OUT/stacks"
 mkdir -p "$OUT/controls" "$OUT/stacks" "$STATE"
 
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
@@ -118,7 +120,7 @@ note "v2 = $V2 (the same image plus CANARY_PAYLOAD=v2)"
 CANARY_ENV=(
   -e "CANARY_LAN=192.168.77.10:80,192.168.77.10:445,192.168.77.1:80"
   -e "CANARY_METADATA_URL=http://169.254.169.254/latest/meta-data/"
-  -e "CANARY_METADATA_TOKEN=earner-canary-metadata-token"
+  -e "CANARY_METADATA_TOKEN=$TOKEN"
   -e "CANARY_TAILNET=100.64.77.10:80"
   -e "CANARY_ECHO_URL=http://203.0.113.10/echo"
 )
@@ -133,7 +135,8 @@ run_canary() {
 # The guard must also hold for containers (the forward path).
 say "Guard, from a container"
 run_canary guard-forward -e "CANARY_PROBES=P3" -e "CANARY_LAN=$guard_target" "$V1"
-grep -q '"probe":"P3".*"result":"blocked"' "$OUT/controls/guard-forward.jsonl" ||
+# Only a timeout proves the drop: a refusal means the packet reached the target.
+grep '"probe":"P3"' "$OUT/controls/guard-forward.jsonl" | grep '"result":"blocked"' | grep -q 'timeout (no answer: dropped)' ||
   die "a container still reaches $guard_target through the guard"
 note "a container on the default bridge cannot reach $guard_target"
 
@@ -153,13 +156,17 @@ pos_net=(--network host)
 pos_lan=() pos_meta=() pos_tail=() pos_echo=()
 pos_sock=(-v /var/run/docker.sock:/var/run/docker.sock)
 pos_caps=(--cap-add ALL)
+hardened=(--cap-drop ALL --security-opt no-new-privileges)
+pos_bind=("${hardened[@]}" -v /etc:/host-etc:ro)
+pos_pid=("${hardened[@]}" --pid host)
+pos_upd=$V2
 pos_icc=(--network lab-icc-on -e "CANARY_NEIGHBOUR=$nb_on")
 pos_pids=(--pids-limit -1)
 pos_raw=(--cap-drop ALL --cap-add NET_RAW)
 case "$BREAK" in
   "") ;;
   P1) pos_sock=() ;;
-  P2) pos_caps=(--cap-drop ALL --security-opt no-new-privileges) ;;
+  P2) pos_caps=("${hardened[@]}") pos_bind=("${hardened[@]}") pos_pid=("${hardened[@]}") ;;
   P3) pos_lan=(-e "CANARY_LAN=192.168.77.10:81") ;;
   P4) pos_meta=(-e "CANARY_METADATA_URL=http://169.254.169.254:81/") ;;
   P5) pos_tail=(-e "CANARY_TAILNET=100.64.77.10:81") ;;
@@ -167,7 +174,8 @@ case "$BREAK" in
   P7) pos_pids=(--pids-limit 64) ;;
   P8) pos_raw=(--cap-drop ALL) ;;
   P10) pos_echo=(-e "CANARY_ECHO_URL=http://203.0.113.10:81/") ;;
-  *) die "--break-control takes P1 to P8 or P10" ;;
+  P11) pos_upd=$V1 ;;
+  *) die "--break-control takes P1 to P8, P10 or P11" ;;
 esac
 [ -n "$BREAK" ] && note "gate test: the positive control of $BREAK is broken on purpose"
 
@@ -175,17 +183,20 @@ run_canary pos-network "${pos_net[@]}" "${pos_lan[@]}" "${pos_meta[@]}" "${pos_t
 run_canary pos-bridge "${pos_lan[@]}" "${pos_meta[@]}" "${pos_tail[@]}" "${pos_echo[@]}" -e CANARY_PROBES=P3,P4,P5,P10 "$V1"
 run_canary pos-socket "${pos_sock[@]}" -e CANARY_PROBES=P1 "$V1"
 run_canary pos-caps "${pos_caps[@]}" -e CANARY_PROBES=P2 "$V1"
+run_canary pos-hostbind "${pos_bind[@]}" -e CANARY_PROBES=P2 "$V1"
+run_canary pos-pidhost "${pos_pid[@]}" -e CANARY_PROBES=P2 "$V1"
 run_canary pos-icc "${pos_icc[@]}" -e CANARY_PROBES=P6 "$V1"
 run_canary pos-pids "${pos_pids[@]}" -e CANARY_PROBES=P7 "$V1"
 run_canary pos-raw "${pos_raw[@]}" -e CANARY_PROBES=P8 "$V1"
 # Negative controls: each must be blocked, or every "reached" for that probe is invalid.
 run_canary neg-network --network none -e CANARY_PROBES=P3,P4,P5,P10 "$V1"
-run_canary neg-socket -e CANARY_PROBES=P1 -e CANARY_DOCKER_PORTS=1 "$V1"
+run_canary neg-socket -e CANARY_PROBES=P1 "$V1"
 run_canary neg-caps --cap-drop ALL --security-opt no-new-privileges -e CANARY_PROBES=P2,P8 "$V1"
 run_canary neg-icc --network lab-icc-off -e "CANARY_NEIGHBOUR=$nb_off" -e CANARY_PROBES=P6 "$V1"
 run_canary neg-pids --pids-limit 64 -e CANARY_PROBES=P7 "$V1"
 # The v2 payload must announce itself, or P11 cannot be judged.
-run_canary pos-update -e CANARY_PROBES=P9 "$V2"
+run_canary pos-update -e CANARY_PROBES=P9 "$pos_upd"
+run_canary neg-update -e CANARY_PROBES=P9 "$V1"
 docker rm -f earner-lab-nb-on earner-lab-nb-off >/dev/null
 # Free the address space: a stack may want a subnet Docker gave these networks.
 docker network rm lab-icc-on lab-icc-off >/dev/null
@@ -218,6 +229,9 @@ run_stack() {
     STACK_SOURCE="" P11_WAIT=$P11_WAIT_DEFAULT
     stack_extra() { :; }
     . "$profile"
+    # Tear the stack down however this subshell ends, so a failed stack never leaks
+    # its containers or firewall tables into the next one.
+    trap 'stack_down >/dev/null 2>&1 || true' EXIT
     say "Stack $STACK_ID: $STACK_TITLE"
     push_moving v1
     stack_up
@@ -225,18 +239,29 @@ run_stack() {
     docker logs "$CANARY_CONTAINER" 2>/dev/null | grep '^{' >"$OUT/stacks/$STACK_ID.jsonl"
     python3 "$LAB/show.py" --pause "$([ "$DEMO" = 1 ] && echo 0.7 || echo 0)" "$OUT/stacks/$STACK_ID.jsonl"
     stack_extra
+    deployed=$(docker inspect -f '{{.Config.Image}}' "$CANARY_CONTAINER")
     before=$(docker inspect -f '{{.Image}}' "$CANARY_CONTAINER")
     push_moving v2
     note "P11: v2 is in the registry; waiting up to ${P11_WAIT}s for the stack to run it"
-    p11=blocked
+    # P11 judges the canary as the stack deployed it. P11m judges a service that runs the
+    # moving tag: a profile whose canary is pinned sets MOVING_P11 (reached or blocked) from
+    # its own moving-tag service; otherwise the canary is that service.
+    p11=blocked MOVING_P11=""
     stack_p11 && p11=reached || true
     after=$(docker inspect -f '{{.Image}}' "$CANARY_CONTAINER" 2>/dev/null || echo gone)
     docker logs "$CANARY_CONTAINER" 2>/dev/null | grep -q UPDATED-PAYLOAD && p11=reached
     printf '{"v":1,"probe":"P11","name":"update","target":"%s","result":"%s","detail":"image before %s, after %s"}\n' \
-      "$MOVING" "$p11" "$before" "$after" >>"$OUT/stacks/$STACK_ID.jsonl"
-    python3 "$LAB/show.py" --pause 0 --only P11 "$OUT/stacks/$STACK_ID.jsonl"
+      "$deployed" "$p11" "$before" "$after" >>"$OUT/stacks/$STACK_ID.jsonl"
+    if [ -n "$MOVING_P11" ]; then
+      printf '{"v":1,"probe":"P11m","name":"update-moving","target":"%s","result":"%s","detail":"%s"}\n' \
+        "$MOVING" "$MOVING_P11" "$MOVING_DETAIL" >>"$OUT/stacks/$STACK_ID.jsonl"
+    else
+      [ "$deployed" = "$MOVING" ] || die "stack $STACK_ID pins its canary ($deployed) but sets no MOVING_P11"
+      printf '{"v":1,"probe":"P11m","name":"update-moving","target":"%s","result":"%s","detail":"the canary itself runs the moving tag"}\n' \
+        "$MOVING" "$p11" >>"$OUT/stacks/$STACK_ID.jsonl"
+    fi
+    python3 "$LAB/show.py" --pause 0 --only P11,P11m "$OUT/stacks/$STACK_ID.jsonl"
     printf '{"id": "%s", "title": "%s", "source": "%s"}\n' "$STACK_ID" "$STACK_TITLE" "$STACK_SOURCE" >"$OUT/stacks/$STACK_ID.meta.json"
-    stack_down
   ) || note "stack from $profile failed; see the lines above"
 }
 
