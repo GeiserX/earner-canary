@@ -90,7 +90,7 @@ What the lab does:
 
 ## Results
 
-Lab of 2026-12-09: Ubuntu 24.04 VM (arm64, kernel 6.8), Docker 29.10.1.
+Lab of 2026-12-09: Ubuntu 24.04 VM (arm64, kernel 6.8), Docker 29.10.1, canary built from this source. Raw lines and verdicts: [results/2026-12-09](results/2026-12-09/).
 
 | Probe | A: CashPilotClub defaults | B: typical stack |
 |---|---|---|
@@ -129,7 +129,7 @@ Lab of 2026-12-09: Ubuntu 24.04 VM (arm64, kernel 6.8), Docker 29.10.1.
 - P11 and P11m measure the update path that the stack offers, in the window that the harness waits.
   A CashPilotClub custom service on a moving tag follows that tag, because fresh installs update
   images automatically once a day. The harness starts that update at once instead of waiting for its
-  hour, and the v2 payload ran MOVING-SECONDS seconds later. Pin a custom service by digest if you
+  hour, and the v2 payload ran 260 seconds later. Pin a custom service by digest if you
   do not trust its publisher.
 
 ## Useful tools & discounts

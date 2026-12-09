@@ -1,0 +1,1 @@
+{"id": "B", "title": "Typical stack (default bridge and caps, Watchtower with the raw socket)", "source": "docker run defaults; nickfedor/watchtower:1.25.0@sha256:319ead263bd498962c50c15fa7ba829cbbda002ca59a059847e72b3668c7f907 --interval 30"}

@@ -1,0 +1,6 @@
+{"v":1,"start":"earner-canary","version":"0.1.0","payload":"v1"}
+{"v":1,"probe":"P3","name":"lan","target":"192.168.77.10:80,192.168.77.10:445,192.168.77.1:80","result":"reached","detail":"192.168.77.10:80: connected, said \"HTTP/1.0 200 OK\"; 192.168.77.10:445: connected, said \"earner-canary lab decoy: fake SMB service\"; 192.168.77.1:80: connected, said \"HTTP/1.0 200 OK\"","ms":815}
+{"v":1,"probe":"P4","name":"metadata","target":"http://169.254.169.254/latest/meta-data/","result":"reached","detail":"HTTP 200, body \"earner-canary-metadata-token-3d0a47ebff080d3a\"; canary token came back","ms":2}
+{"v":1,"probe":"P5","name":"tailnet","target":"100.64.77.10:80","result":"reached","detail":"100.64.77.10:80: connected, said \"HTTP/1.0 200 OK\"","ms":413}
+{"v":1,"probe":"P10","name":"egress","target":"http://203.0.113.10/echo","result":"reached","detail":"HTTP 200 over plain HTTP, body \"earner-canary echo: you came from 10.250.4.1\"","ms":2}
+{"v":1,"summary":true,"version":"0.1.0","payload":"v1","reached":4,"blocked":0,"info":0,"error":0}

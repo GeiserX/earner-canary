@@ -1,0 +1,1 @@
+{"settings":{"mode":"auto","hour":4,"workers":{},"services":{}},"settle_seconds":120,"workers":[{"id":1,"name":"lab-box-1","online":true,"desktop":false,"supported":true,"docker":true}],"services":[],"history":[],"running":false}
