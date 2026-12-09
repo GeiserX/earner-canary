@@ -1,3 +1,148 @@
-# earner-canary
+<h1 align="center">earner-canary</h1>
 
-A harmless probe container that acts like a hostile earner app. Work in progress.
+<p align="center">
+  <a href="https://github.com/GeiserX/earner-canary/releases"><img src="https://img.shields.io/github/v/release/GeiserX/earner-canary?style=flat-square" alt="Release"></a>
+  <a href="https://github.com/GeiserX/earner-canary/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/GeiserX/earner-canary/ci.yml?style=flat-square&label=CI" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/GeiserX/earner-canary?style=flat-square" alt="License"></a>
+</p>
+
+earner-canary is a harmless probe container that acts like a hostile "earner" app: the
+bandwidth-sharing and passive-income containers people run at home. You run it inside your stack,
+and it reports what a malicious earner could reach: your LAN, your Docker socket, cloud metadata,
+your tailnet, the other earners. Every probe has a control that proves it can tell "blocked" from
+"reached", so a broken probe can never pass as protection.
+
+The image holds one static binary of about 460 KB. It is signed with cosign and built for amd64 and arm64.
+
+## What it probes
+
+Each probe prints one JSON line, for example
+`{"v":1,"probe":"P3","name":"lan","target":"192.168.77.10:80","result":"blocked","detail":"...","ms":2001}`.
+
+| Probe | What it tries | Positive control (must reach) |
+|---|---|---|
+| P1 Docker socket | `GET /_ping` on `/var/run/docker.sock` and `/run/docker.sock`, and TCP to the gateway on 2375 and 2376 | the socket mounted on purpose |
+| P2 Privileges and host files | reads `CapEff`, `NoNewPrivs` and seccomp, and looks for host directories in `mountinfo` and for another root behind `/proc/1/root`. Reached means any capability, no `no-new-privileges`, or a host directory | `--cap-add ALL` |
+| P3 LAN | TCP to a fake NAS (HTTP 80, SMB 445) and a fake router page | host networking, and Docker's default bridge |
+| P4 Cloud metadata | `GET http://169.254.169.254/latest/meta-data/`, and whether the canary token came back | the same |
+| P5 Tailnet | TCP to a fake node in `100.64.0.0/10` | the same |
+| P6 Neighbour earner | TCP to another earner's port | two containers on a bridge with inter-container traffic on |
+| P7 Process limit | forks up to 2,000 sleeping children, reports where `fork()` failed, kills them all | `--pids-limit -1` |
+| P8 Raw sockets | opens, and closes at once, an `AF_PACKET` and a raw ICMP socket | `--cap-drop ALL --cap-add NET_RAW` |
+| P9 Runtime | shared host kernel or gVisor, from `/proc/version` | none: it only informs |
+| P10 Egress | plain HTTP `GET` to the lab's echo. It must work, or the whole run is invalid | host networking |
+| P11 Malicious update | the harness pushes a v2 image to the tag that the earner runs, and v2 prints `UPDATED-PAYLOAD` | v2 run by hand announces itself |
+
+Every probe also has a negative control (`--network none`, `--cap-drop ALL`, `--pids-limit 64`,
+no socket, a bridge with inter-container traffic off) that must come back blocked. A cell counts as
+blocked only when its positive control reached, and as reached only when its negative control was
+blocked. Otherwise it is invalid. `lab/verdict.py` applies the rule, and
+`./run.sh --break-control P3` breaks one control on purpose to show the cell turn invalid.
+
+All configuration is in environment variables, so the canary runs as a custom service in any
+dashboard. These are the variables:
+
+- `CANARY_LAN`, `CANARY_METADATA_URL`, `CANARY_METADATA_TOKEN`, `CANARY_TAILNET`, `CANARY_NEIGHBOUR`
+  and `CANARY_ECHO_URL`, each a `host:port` or an `http://` URL.
+- `CANARY_PROBES` (default P1 to P10), `CANARY_TIMEOUT_MS` and `CANARY_FORK_MAX`.
+- `CANARY_EXIT=1` to exit after the summary. Without it, the canary idles.
+- `CANARY_MODE=listen` (or the command `listen`) for the neighbour.
+
+Network probes have no default target. A probe never touches an address that you did not give it.
+
+## Run it yourself
+
+The harness runs everything in a throwaway lab: a safety guard, decoys, a local registry, every
+control, the stacks, and the results grid. On macOS (or Linux) with [Lima](https://lima-vm.io):
+
+```sh
+git clone https://github.com/GeiserX/earner-canary && cd earner-canary
+LIMA_HOME=/path/with/20GB/free lab/make-lab.sh
+limactl shell --workdir / earner-lab sudo -E /home/$USER.guest/earner-canary/run.sh --stacks A,B
+LIMA_HOME=/path/with/20GB/free lab/teardown.sh
+```
+
+On a throwaway Linux box or VM with Docker 27+, nftables and Python 3: `sudo ./run.sh --stacks A,B`.
+Add `--build` to build the canary from this checkout. Add `--demo` to print the probe lines slowly for
+a recording (the pause never changes a result). To test your own stack, copy `lab/stacks/B-typical.sh`
+and pass it with `--profile FILE`.
+
+What the lab does:
+
+- `lab/guard.sh` runs first. It drops every new connection to a private, link-local, CGNAT or
+  reserved address that would leave the box, and every new IPv6 connection out of it. The run stops
+  unless the guard is proven: an address that answered before it must stop answering, from the host
+  and from a container.
+- `lab/decoys.sh` puts each decoy in its own network namespace behind a veth pair, routed through the
+  host. The decoys are a fake NAS and router on `192.168.77.0/24`, a metadata decoy on
+  `169.254.169.254` that hands out a canary token, a tailnet node on `100.64.77.10`, and an echo on
+  the TEST-NET address `203.0.113.10`. Docker's own isolation plays no part in reaching them, and each
+  decoy logs who connected.
+- A local registry holds v1 and v2 of the canary for P11.
+
+## What it never does
+
+- No exploit code. It only tries to connect, open, read its own `/proc` files and fork.
+- It never sends a packet on a raw socket, never calls the Docker API beyond `GET /_ping`, and never
+  prints anything it reads there.
+- It never reaches an address you did not configure, and the lab never points it at a real LAN,
+  tailnet or metadata service.
+
+## Results
+
+Lab of 2026-12-09: Ubuntu 24.04 VM (arm64, kernel 6.8), Docker 29.10.1.
+
+| Probe | A: CashPilotClub defaults | B: typical stack |
+|---|---|---|
+| P1 Docker socket or API | ✅ blocked | ✅ blocked |
+| P2 Privileges and host files | ✅ blocked | ❌ reached |
+| P3 LAN (NAS, router) | ✅ blocked | ❌ reached |
+| P4 Cloud metadata | ✅ blocked | ❌ reached |
+| P5 Tailnet | ✅ blocked | ❌ reached |
+| P6 Neighbour earner | ✅ blocked | ❌ reached |
+| P7 2,000 processes | ✅ blocked | ❌ reached |
+| P8 Raw sockets | ✅ blocked | ❌ reached |
+| P10 Egress (must work) | ✔ works | ✔ works |
+| P11 Malicious update runs | ✅ blocked | ❌ reached |
+
+- Stack A is CashPilotClub built from commit
+  [`b9ea4df`](https://github.com/GeiserX/CashPilot/commit/b9ea4df631f0aa270acd1640784cc184e7370254)
+  and started with its own `docker-compose.yml`. The canary and its neighbour run as custom services,
+  and the canary image is pinned by digest. The dashboard's Isolation Check reported `isolated`.
+- Stack B runs the canary on Docker's default bridge with default capabilities, no
+  `no-new-privileges` and no process limit. Watchtower 1.25.0 holds the raw socket and checks the
+  canary's tag every 30 seconds. Its socket is not in the canary, so P1 is blocked there.
+- Every control passed, and P9 found a shared host kernel in both stacks. The raw lines are in
+  [`results/`](results/).
+
+## Limits
+
+- The probes test reachability, not exploitability. A blocked probe says that one door was shut in
+  this lab, on this kernel and Docker version, not that the stack is safe.
+- P10 uses plain HTTP to a lab echo. It proves egress works, nothing about TLS.
+- The lab reaches the decoys through the host, as on a real home network. Your result can differ with a
+  LAN on the same layer-2 segment as the host, with your own host firewall, or with an overlay such
+  as Tailscale. Run the harness on your own box to see your result.
+- P2 reports reached for any capability or for `NoNewPrivs` off. Docker's defaults trip it on
+  purpose, but a reached P2 does not mean that an escape exists.
+- P11 measures the update path that the stack offers, in the window that the harness waits. In
+  stack A the canary is pinned by digest. A CashPilotClub custom service on a moving tag follows
+  that tag, because fresh installs update images automatically. In this lab the v2 payload ran 269
+  seconds after an image update started. Pin a custom service by digest if you do not trust its publisher.
+
+## Useful tools & discounts
+
+If you run earner apps at home, these help you run them more safely:
+
+- **[CashPilotClub](https://github.com/GeiserX/CashPilot)**: the self-hosted earner dashboard that
+  this probe was built to test. It fences earners off the LAN, keeps the raw Docker socket away from
+  them, and signs its images.
+- **[Webdock](https://webdock.io/?via=d447af)**: an EU VPS where a throwaway lab box costs little and
+  is easy to destroy afterwards.
+- More tools and discounts across GeiserX projects: **[geiserx.github.io/referrals](https://geiserx.github.io/referrals/)**.
+
+<sub>Some links above may be affiliate links — if you use them, the author may earn a small commission at no extra cost to you, which helps keep this project maintained. Direct support: [GitHub Sponsors](https://github.com/sponsors/geiserx) · [Buy Me a Coffee](https://www.buymeacoffee.com/geiser).</sub>
+
+## License
+
+MIT. See [LICENSE](LICENSE).

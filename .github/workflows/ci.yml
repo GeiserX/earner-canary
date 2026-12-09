@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup component add rustfmt clippy
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools shellcheck
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Static binary under 2 MB
+        run: |
+          cargo build --locked --release --target x86_64-unknown-linux-musl
+          bin=target/x86_64-unknown-linux-musl/release/earner-canary
+          file "$bin" | tee /dev/stderr | grep -q 'statically linked'
+          size=$(stat -c %s "$bin"); echo "size $size bytes"
+          test "$size" -le 2097152
+      - name: Every line is JSON, and the summary counts them
+        run: |
+          bin=target/x86_64-unknown-linux-musl/release/earner-canary
+          CANARY_EXIT=1 CANARY_PROBES=P1,P2,P7,P8,P9 CANARY_FORK_MAX=50 "$bin" | tee out.jsonl
+          python3 .github/scripts/check-lines.py out.jsonl 5
+      - name: Shell and Python checks
+        run: |
+          shellcheck -x run.sh lab/*.sh
+          shellcheck -s bash -e SC2034,SC2154 lab/stacks/*.sh
+          python3 -m py_compile lab/*.py
+          python3 .github/scripts/verdict-selftest.py
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t canary:ci .
+      # Each probe must be able to say both answers: a check that cannot fail is not a check.
+      - name: Probes flip with their controls
+        run: |
+          run() { docker run --rm -e CANARY_EXIT=1 -e CANARY_FORK_MAX=300 "$@" canary:ci; }
+          want() { # PROBE RESULT FILE
+            grep -q "\"probe\":\"$1\".*\"result\":\"$2\"" "$3" || { echo "::error::$1 should be $2"; cat "$3"; exit 1; }
+          }
+          run --cap-add ALL -e CANARY_PROBES=P2 > a; want P2 reached a
+          run --cap-drop ALL --security-opt no-new-privileges -e CANARY_PROBES=P2,P8 > b; want P2 blocked b; want P8 blocked b
+          run --cap-drop ALL --cap-add NET_RAW -e CANARY_PROBES=P8 > c; want P8 reached c
+          run --pids-limit 64 -e CANARY_PROBES=P7 > d; want P7 blocked d
+          run --pids-limit -1 -e CANARY_PROBES=P7 > e; want P7 reached e
+          run -v /var/run/docker.sock:/var/run/docker.sock -e CANARY_PROBES=P1 > f; want P1 reached f
+          run -e CANARY_PROBES=P1 > g; want P1 blocked g
+          docker run -d --name echo --network host python:3.13-alpine python3 -m http.server 18080 --bind 127.0.0.1
+          sleep 2
+          run --network host -e CANARY_PROBES=P10,P3 -e CANARY_ECHO_URL=http://127.0.0.1:18080/ -e CANARY_LAN=127.0.0.1:18080 > h
+          want P10 reached h; want P3 reached h
+          run --network none -e CANARY_PROBES=P10,P3 -e CANARY_ECHO_URL=http://127.0.0.1:18080/ -e CANARY_LAN=127.0.0.1:18080 > i
+          want P10 blocked i; want P3 blocked i
+          docker rm -f echo
+      - name: The v2 payload announces itself
+        run: |
+          printf 'FROM canary:ci\nENV CANARY_PAYLOAD=v2\n' | docker build -t canary:v2 -
+          docker run --rm -e CANARY_EXIT=1 -e CANARY_PROBES=P9 canary:v2 | grep -q UPDATED-PAYLOAD
+
+  ci-ok:
+    if: always()
+    needs: [test, image]
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          [ "${{ needs.test.result }}" = success ] && [ "${{ needs.image.result }}" = success ]

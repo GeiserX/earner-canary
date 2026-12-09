@@ -1,0 +1,53 @@
+language: "en-US"
+tone_instructions: "Be direct and concise. No fluff."
+
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  collapse_walkthrough: true
+  poem: false
+  sequence_diagrams: false
+  suggested_reviewers: false
+  auto_review:
+    enabled: true
+    drafts: false
+    ignore_title_keywords:
+      - "WIP"
+      - "DO NOT REVIEW"
+  path_filters:
+    - "!target/**"
+    - "!Cargo.lock"
+    - "!results/**/*.jsonl"
+  path_instructions:
+    - path: "src/**"
+      instructions: "The probe must never send on a raw socket, write to a Docker API beyond GET /_ping, or read a secret it finds. It must stay single-threaded (P7 forks). Flag any way a probe could report 'blocked' when the target was reachable."
+    - path: "run.sh"
+      instructions: "A 'blocked' verdict must count only when its positive control reached. Flag any control that cannot fail, and any step that could touch a network outside the lab."
+    - path: "lab/**"
+      instructions: "Safety first: the guard must stop every new connection to private, link-local and CGNAT addresses leaving the box. Flag anything that could reach a real LAN, tailnet or metadata service."
+  tools:
+    gitleaks:
+      enabled: true
+    hadolint:
+      enabled: true
+    actionlint:
+      enabled: true
+    yamllint:
+      enabled: true
+    markdownlint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    clippy:
+      enabled: true
+
+chat:
+  auto_reply: true
+
+knowledge_base:
+  learnings:
+    scope: "local"
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "AGENTS.md"
