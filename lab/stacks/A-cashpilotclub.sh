@@ -17,7 +17,8 @@ CP_DIR=/var/lib/earner-lab/cashpilot-$STACK_ID
 UI=http://127.0.0.1:8080
 JAR=$CP_DIR/cookies
 OWNER=demo
-PASSWORD=lab-only-$(head -c 9 /dev/urandom | od -An -tx1 | tr -d ' \n')
+# The owner's login is random for each run and only lives in this throwaway lab.
+OWNER_LOGIN=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
 # A custom service on a moving tag may be redeployed by the daily image update: settle 120 s
 # per update plus a gap, so P11 waits longer here.
 P11_WAIT=480
@@ -64,9 +65,9 @@ EOF
   token=$(docker logs cashpilot-ui 2>&1 | grep -o 'create the owner account: [A-Za-z0-9_-]*' | tail -1 | awk '{print $NF}')
   [ -n "$token" ] || die "no setup token in the cashpilot-ui logs"
   curl -sS -c "$JAR" -o /dev/null -X POST "$UI/register" --data-urlencode "username=$OWNER" \
-    --data-urlencode "password=$PASSWORD" --data-urlencode "password_confirm=$PASSWORD" --data-urlencode "setup_token=$token"
-  curl -sS -b "$JAR" -c "$JAR" -o /dev/null -X POST "$UI/login" --data-urlencode "username=$OWNER" --data-urlencode "password=$PASSWORD"
-  echo "$PASSWORD" >"$CP_DIR/owner-password"
+    --data-urlencode "password=$OWNER_LOGIN" --data-urlencode "password_confirm=$OWNER_LOGIN" --data-urlencode "setup_token=$token"
+  curl -sS -b "$JAR" -c "$JAR" -o /dev/null -X POST "$UI/login" --data-urlencode "username=$OWNER" --data-urlencode "password=$OWNER_LOGIN"
+  echo "$OWNER_LOGIN" >"$CP_DIR/owner-password"
   for i in $(seq 120); do
     WORKER=$(api GET /api/workers | python3 -c 'import json,sys
 try: w=json.load(sys.stdin)
