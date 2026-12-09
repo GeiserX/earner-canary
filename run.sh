@@ -231,7 +231,7 @@ run_stack() {
     . "$profile"
     # Tear the stack down however this subshell ends, so a failed stack never leaks
     # its containers or firewall tables into the next one.
-    trap 'stack_down >/dev/null 2>&1 || true' EXIT
+    [ "$KEEP" = 1 ] || trap 'stack_down >/dev/null 2>&1 || true' EXIT
     say "Stack $STACK_ID: $STACK_TITLE"
     push_moving v1
     stack_up
