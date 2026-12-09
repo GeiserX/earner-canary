@@ -14,7 +14,8 @@ LAB=$HERE/lab
 STATE=/run/earner-lab
 REGISTRY_IMAGE=registry:3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
 REG=localhost:5000
-IMAGE=${CANARY_IMAGE:-docker.io/drumsergio/earner-canary:0.1.0}
+# The signed 0.1.0 release, pinned by its index digest (see the README to verify it).
+IMAGE=${CANARY_IMAGE:-docker.io/drumsergio/earner-canary:0.1.0@sha256:82974a0b8ecbb27c1c66c4c172dfdd2c9791c6e2a513b0bf0f13fa4767a5b714}
 BUILD=0
 STACKS=A,B
 PROFILES=()

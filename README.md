@@ -13,6 +13,20 @@ your tailnet, the other earners. Every probe has a control that proves it can te
 "reached", so a broken probe can never pass as protection. The image holds one static binary of
 about 460 KB. It is signed with cosign and built for amd64 and arm64.
 
+The release image is `drumsergio/earner-canary:0.1.0@sha256:82974a0b8ecbb27c1c66c4c172dfdd2c9791c6e2a513b0bf0f13fa4767a5b714`. Check its signature before you run it:
+
+```sh
+cosign verify drumsergio/earner-canary@sha256:82974a0b8ecbb27c1c66c4c172dfdd2c9791c6e2a513b0bf0f13fa4767a5b714 \
+  --certificate-identity https://github.com/GeiserX/earner-canary/.github/workflows/release.yml@refs/tags/v0.1.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Run it once with two probes that need no target:
+
+```sh
+docker run --rm -e CANARY_EXIT=1 -e CANARY_PROBES=P2,P9 drumsergio/earner-canary:0.1.0@sha256:82974a0b8ecbb27c1c66c4c172dfdd2c9791c6e2a513b0bf0f13fa4767a5b714
+```
+
 ## What it probes
 
 Each probe prints one JSON line, for example
@@ -72,7 +86,8 @@ lab/teardown.sh
 ```
 
 On a throwaway Linux box or VM with Docker 27+, nftables and Python 3: `sudo ./run.sh --stacks A,B`.
-Add `--build` to build the canary from this checkout. Add `--demo` to print the probe lines slowly for
+The harness pulls the signed release above by digest. Add `--build` to build the canary from this
+checkout instead, or `--image REF` to test another image. Add `--demo` to print the probe lines slowly for
 a recording (the pause never changes a result). To test your own stack, copy `lab/stacks/B-typical.sh`,
 give it a `STACK_ID` of its own (not `A` or `B`, or it overwrites that stack's results), and pass it
 with `--profile FILE`.
