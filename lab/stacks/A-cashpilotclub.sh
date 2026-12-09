@@ -7,6 +7,8 @@
 #                    docker-compose.yml with only the image names pointed at that build
 #   CP_MODE=release  the released images and the released docker-compose.yml (CP_TAG, default:
 #                    the latest release)
+#   CP_WORKER_NAME   the worker's display name (default: the compose file's "local"); a
+#                    recording sets an invented one, and nothing else changes
 CP_MODE=${CP_MODE:-build}
 CP_REF=${CP_REF:-main}
 STACK_ID=${CP_STACK_ID:-A}
@@ -57,6 +59,10 @@ EOF
     docker compose -f "$CP_DIR/run/docker-compose.yml" pull -q
     STACK_SOURCE="$CP_REPO/releases/tag/$tag (released images and docker-compose.yml, sha256 $(sha256sum "$CP_DIR/run/docker-compose.yml" | cut -c1-16))"
     files=(-f docker-compose.yml)
+  fi
+  if [ -n "${CP_WORKER_NAME:-}" ]; then
+    printf 'services:\n  cashpilot-worker:\n    environment: ["CASHPILOT_WORKER_NAME=%s"]\n' "$CP_WORKER_NAME" >"$CP_DIR/run/compose.name.yml"
+    files+=(-f compose.name.yml)
   fi
   (cd "$CP_DIR/run" && docker compose -p cashpilot "${files[@]}" up -d --quiet-pull 2>&1 | tail -3)
   local i
