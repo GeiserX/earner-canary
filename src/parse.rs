@@ -134,13 +134,15 @@ const HOST_FS: [&str; 18] = [
     "bcachefs", "nfs", "nfs4", "cifs", "smb3", "virtiofs", "9p",
 ];
 
-/// True when a mount of this type came from the host. A memory filesystem counts only
-/// when the container sees a file or directory inside it, such as a socket from /run:
-/// a container's own /dev and /dev/shm mount the whole filesystem.
-fn from_host(fstype: &str, root: &str) -> bool {
-    HOST_FS.contains(&fstype)
-        || fstype.starts_with("fuse")
-        || (matches!(fstype, "tmpfs" | "devtmpfs") && root != "/")
+/// True when a mount came from the host. A tmpfs counts only when the container sees a
+/// file or directory inside it, such as a socket from /run: a container's own /dev and
+/// /dev/shm mount the whole filesystem. Mounts under /proc and /sys are the runtime's masks
+/// (/dev/null or an empty tmpfs laid over kernel files), never host data.
+fn from_host(fstype: &str, root: &str, mount_point: &str) -> bool {
+    if mount_point.starts_with("/proc/") || mount_point.starts_with("/sys/") {
+        return false;
+    }
+    HOST_FS.contains(&fstype) || fstype.starts_with("fuse") || (fstype == "tmpfs" && root != "/")
 }
 
 /// Files Docker itself bind-mounts into a container: the name and DNS files, and the
@@ -162,7 +164,10 @@ pub fn host_mounts(mountinfo: &str) -> Vec<Mount> {
         }
         let (root, mount_point, fstype) = (unescape(l[3]), unescape(l[4]), r[0].to_string());
         let docker_init = mount_point == "/sbin/docker-init" && root.ends_with("/docker-init");
-        if !from_host(&fstype, &root) || DOCKER_OWN.contains(&mount_point.as_str()) || docker_init {
+        if !from_host(&fstype, &root, &mount_point)
+            || DOCKER_OWN.contains(&mount_point.as_str())
+            || docker_init
+        {
             continue;
         }
         let volume =
@@ -366,7 +371,10 @@ mod tests {
 8 7 0:61 / /dev/shm rw - tmpfs shm rw
 9 1 0:25 /docker.sock /custom/docker.sock rw - tmpfs tmpfs rw
 10 1 0:70 /media /media rw - nfs4 nas:/export rw
-11 1 0:71 / /pool rw - fuse.mergerfs pool rw";
+11 1 0:71 / /pool rw - fuse.mergerfs pool rw
+12 5 0:5 /null /proc/kcore rw - devtmpfs udev rw
+13 5 0:72 / /proc/acpi ro - tmpfs tmpfs ro
+14 1 0:5 /null /dev/null rw - devtmpfs udev rw";
         let m = host_mounts(mi);
         let points: Vec<&str> = m.iter().map(|x| x.mount_point.as_str()).collect();
         assert_eq!(
