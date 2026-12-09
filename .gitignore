@@ -1,0 +1,7 @@
+/target
+/lab/.work
+/results-private
+*.cast
+.beads/issues.jsonl
+.beads/interactions.jsonl
+.beads/events.jsonl
