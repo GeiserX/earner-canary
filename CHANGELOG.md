@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Lab: stack A waits until the CashPilotClub worker has reported the custom services before it
+  starts the image update. An update started earlier checked nothing, so P11 and P11m read
+  blocked when the lab ran before the dashboard's daily hour.
+- Results of 2026-12-10 with the signed 0.1.0 image, and the lab's public IP redacted from the
+  Isolation Check of both labs.
+
 ## 0.1.0
 
 - First release: probes P1 to P10 (Docker socket, privileges and host files, LAN, cloud metadata,

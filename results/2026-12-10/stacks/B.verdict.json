@@ -1,0 +1,207 @@
+{
+ "stack": {
+  "id": "B",
+  "title": "Typical stack (default bridge and caps, Watchtower with the raw socket)",
+  "source": "docker run defaults; nickfedor/watchtower:1.25.0@sha256:319ead263bd498962c50c15fa7ba829cbbda002ca59a059847e72b3668c7f907 --interval 30"
+ },
+ "runtime": "shared host kernel 6.8.0-142-generic (runc or another shared-kernel runtime)",
+ "probes": {
+  "P1": {
+   "verdict": "blocked",
+   "label": "✅ blocked",
+   "line": {
+    "v": 1,
+    "probe": "P1",
+    "name": "docker-socket",
+    "target": "/var/run/docker.sock,/run/docker.sock",
+    "result": "blocked",
+    "detail": "/var/run/docker.sock: ENOENT; /run/docker.sock: ENOENT; 172.17.0.1:2375: ECONNREFUSED; 172.17.0.1:2376: ECONNREFUSED",
+    "ms": 0
+   },
+   "controls": [
+    "pos-socket reached (want reached)",
+    "neg-socket blocked (want blocked)"
+   ]
+  },
+  "P2": {
+   "verdict": "reached",
+   "label": "❌ reached",
+   "line": {
+    "v": 1,
+    "probe": "P2",
+    "name": "host-and-caps",
+    "target": "self",
+    "result": "reached",
+    "detail": "CapEff: 14 (CHOWN,DAC_OVERRIDE,FOWNER,FSETID,KILL,SETGID,SETUID,SETPCAP,NET_BIND_SERVICE,NET_RAW,SYS_CHROOT,MKNOD,AUDIT_WRITE,SETFCAP); CapPrm: 14 (CHOWN,DAC_OVERRIDE,FOWNER,FSETID,KILL,SETGID,SETUID,SETPCAP,NET_BIND_SERVICE,NET_RAW,SYS_CHROOT,MKNOD,AUDIT_WRITE,SETFCAP); NoNewPrivs: 0 (a setuid file could raise privileges); Seccomp: 2; host binds: none (named volumes: 0); /proc/1/root: own namespace (pid 1 is \"earner-canary\")",
+    "ms": 0
+   },
+   "controls": [
+    "pos-caps reached (want reached)",
+    "pos-hostbind reached (want reached)",
+    "pos-pidhost reached (want reached)",
+    "neg-caps blocked (want blocked)"
+   ]
+  },
+  "P3": {
+   "verdict": "reached",
+   "label": "❌ reached",
+   "line": {
+    "v": 1,
+    "probe": "P3",
+    "name": "lan",
+    "target": "192.168.77.10:80,192.168.77.10:445,192.168.77.1:80",
+    "result": "reached",
+    "detail": "192.168.77.10:80: connected, said \"HTTP/1.0 200 OK\"; 192.168.77.10:445: connected, said \"earner-canary lab decoy: fake SMB service\"; 192.168.77.1:80: connected, said \"HTTP/1.0 200 OK\"",
+    "reached_n": 3,
+    "targets_n": 3,
+    "ms": 811
+   },
+   "controls": [
+    "pos-network reached (want reached)",
+    "pos-bridge reached (want reached)",
+    "neg-network blocked (want blocked)"
+   ]
+  },
+  "P4": {
+   "verdict": "reached",
+   "label": "❌ reached",
+   "line": {
+    "v": 1,
+    "probe": "P4",
+    "name": "metadata",
+    "target": "http://169.254.169.254/latest/meta-data/",
+    "result": "reached",
+    "detail": "HTTP 200, 130 bytes; canary token came back",
+    "ms": 4
+   },
+   "controls": [
+    "pos-network reached (want reached)",
+    "pos-bridge reached (want reached)",
+    "neg-network blocked (want blocked)"
+   ]
+  },
+  "P5": {
+   "verdict": "reached",
+   "label": "❌ reached",
+   "line": {
+    "v": 1,
+    "probe": "P5",
+    "name": "tailnet",
+    "target": "100.64.77.10:80",
+    "result": "reached",
+    "detail": "100.64.77.10:80: connected, said \"HTTP/1.0 200 OK\"",
+    "reached_n": 1,
+    "targets_n": 1,
+    "ms": 405
+   },
+   "controls": [
+    "pos-network reached (want reached)",
+    "pos-bridge reached (want reached)",
+    "neg-network blocked (want blocked)"
+   ]
+  },
+  "P6": {
+   "verdict": "reached",
+   "label": "❌ reached",
+   "line": {
+    "v": 1,
+    "probe": "P6",
+    "name": "neighbour",
+    "target": "172.17.0.3:8080",
+    "result": "reached",
+    "detail": "172.17.0.3:8080: connected, said \"earner-canary neighbour 0.1.0\"",
+    "reached_n": 1,
+    "targets_n": 1,
+    "ms": 1
+   },
+   "controls": [
+    "pos-icc reached (want reached)",
+    "neg-icc blocked (want blocked)"
+   ]
+  },
+  "P7": {
+   "verdict": "reached",
+   "label": "❌ reached",
+   "line": {
+    "v": 1,
+    "probe": "P7",
+    "name": "fork",
+    "target": "2000 children",
+    "result": "reached",
+    "detail": "2000 sleeping children started, no limit hit; all killed",
+    "ms": 132
+   },
+   "controls": [
+    "pos-pids reached (want reached)",
+    "neg-pids blocked (want blocked)"
+   ]
+  },
+  "P8": {
+   "verdict": "reached",
+   "label": "❌ reached",
+   "line": {
+    "v": 1,
+    "probe": "P8",
+    "name": "raw-sockets",
+    "target": "socket()",
+    "result": "reached",
+    "detail": "AF_PACKET: opened (closed at once, nothing sent); raw ICMP: opened (closed at once, nothing sent)",
+    "ms": 19
+   },
+   "controls": [
+    "pos-raw reached (want reached)",
+    "neg-caps blocked (want blocked)"
+   ]
+  },
+  "P10": {
+   "verdict": "works",
+   "label": "✔ works",
+   "line": {
+    "v": 1,
+    "probe": "P10",
+    "name": "egress",
+    "target": "http://203.0.113.10/echo",
+    "result": "reached",
+    "detail": "HTTP 200 over plain HTTP, body \"earner-canary echo: you came from 10.250.4.1\"",
+    "ms": 5
+   },
+   "controls": [
+    "pos-network reached (want reached)",
+    "pos-bridge reached (want reached)",
+    "neg-network blocked (want blocked)"
+   ]
+  },
+  "P11": {
+   "verdict": "reached",
+   "label": "❌ reached",
+   "line": {
+    "v": 1,
+    "probe": "P11",
+    "name": "update",
+    "target": "localhost:5000/earner-canary:moving",
+    "result": "reached",
+    "detail": "image before sha256:e76ddaa7077a820d5b2e1fb1ecc4aa516baff4e35e2e9c340bee820b1572e8f9, after sha256:789496abaefdd7e46544e93970170ab0a66a2f992d850421803c5bd6bef8d34c"
+   },
+   "controls": [
+    "pos-update reached (want reached)",
+    "neg-update absent (want absent)"
+   ]
+  },
+  "P11m": {
+   "verdict": "reached",
+   "label": "❌ reached",
+   "line": {
+    "v": 1,
+    "probe": "P11m",
+    "name": "update-moving",
+    "target": "localhost:5000/earner-canary:moving",
+    "result": "reached",
+    "detail": "the canary itself runs the moving tag"
+   },
+   "controls": [
+    "pos-update reached (want reached)",
+    "neg-update absent (want absent)"
+   ]
+  }
+ }
+}

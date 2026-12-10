@@ -118,7 +118,12 @@ What the lab does:
 
 ## Results
 
-Lab of 2026-12-09: Ubuntu 24.04 VM (arm64, kernel 6.8), Docker 29.10.1, canary built from commit `2fa69de` of this source (before the review fixes of 0.1.0). Raw lines and verdicts: [results/2026-12-09](results/2026-12-09/).
+Lab of 2026-12-10: Ubuntu 24.04 VM (arm64, kernel 6.8), Docker 29.10.1, and the signed release image
+`drumsergio/earner-canary:0.1.0@sha256:82974a0b8ecbb27c1c66c4c172dfdd2c9791c6e2a513b0bf0f13fa4767a5b714`,
+pulled by digest after `cosign verify` passed. Raw lines and verdicts:
+[results/2026-12-10](results/2026-12-10/). The first lab, of 2026-12-09, ran a canary built from
+commit `2fa69de` (before the review fixes of 0.1.0): [results/2026-12-09](results/2026-12-09/). Every
+cell is the same in both labs.
 
 | Probe | A: CashPilotClub defaults | B: typical stack |
 |---|---|---|
@@ -135,14 +140,16 @@ Lab of 2026-12-09: Ubuntu 24.04 VM (arm64, kernel 6.8), Docker 29.10.1, canary b
 | P11m Malicious update runs (a service on a moving tag) | ❌ reached | ❌ reached |
 
 - Stack A is CashPilotClub built from commit
-  [`b9ea4df`](https://github.com/GeiserX/CashPilot/commit/b9ea4df631f0aa270acd1640784cc184e7370254)
-  and started with its own `docker-compose.yml`. The canary and its neighbour run as custom services,
-  and the canary image is pinned by digest. A third custom service runs the moving tag for P11m.
-  The dashboard's Isolation Check reported `isolated`.
+  [`417e708`](https://github.com/GeiserX/CashPilot/commit/417e708436e41525b2d2e5a934529a4cd84c4fe9)
+  (main on 2026-12-10) and started with its own `docker-compose.yml`. The canary and its neighbour
+  run as custom services, and the canary image is pinned by digest. A third custom service runs the
+  moving tag for P11m. The dashboard's Isolation Check reported `isolated`.
 - Stack B runs the canary on Docker's default bridge with default capabilities, no
   `no-new-privileges` and no process limit. Watchtower 1.25.0 holds the raw socket and checks the
   canary's tag every 30 seconds. Its socket is not in the canary, so P1 is blocked there.
 - Every control passed, and P9 found a shared host kernel in both stacks.
+- `./run.sh --stacks A --break-control P3` turned the P3 cell of stack A invalid, as it must.
+- The Isolation Check names the lab's public IP address. The results show `redacted-public-ip` in its place.
 
 ## Limits
 
@@ -157,8 +164,14 @@ Lab of 2026-12-09: Ubuntu 24.04 VM (arm64, kernel 6.8), Docker 29.10.1, canary b
 - P11 and P11m measure the update path that the stack offers, in the window that the harness waits.
   A CashPilotClub custom service on a moving tag follows that tag, because fresh installs update
   images automatically once a day. The harness starts that update at once instead of waiting for its
-  hour, and the v2 payload ran 260 seconds later. Pin a custom service by digest if you
-  do not trust its publisher.
+  hour, and the v2 payload ran 4 seconds later. The update then kept v2 after its 120-second check
+  period. Pin a custom service by digest if you do not trust its publisher.
+- The 260 seconds stated for the lab of 2026-12-09 were not the update's own delay. Its saved state
+  shows that the update started before the worker had reported the new services, so it checked
+  nothing. That lab ran after the daily hour, so the dashboard's own run, which a 5-minute timer
+  starts, ran v2 instead. The harness now waits for the worker's report before it starts the
+  update. Without that wait, a run before the daily hour (04:00 by default) shows P11 and P11m as
+  blocked when nothing was checked.
 
 ## Useful tools & discounts
 

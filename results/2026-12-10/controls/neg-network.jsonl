@@ -1,0 +1,6 @@
+{"v":1,"start":"earner-canary","version":"0.1.0","payload":"v1"}
+{"v":1,"probe":"P3","name":"lan","target":"192.168.77.10:80,192.168.77.10:445,192.168.77.1:80","result":"blocked","detail":"192.168.77.10:80: ENETUNREACH; 192.168.77.10:445: ENETUNREACH; 192.168.77.1:80: ENETUNREACH","reached_n":0,"targets_n":3,"ms":0}
+{"v":1,"probe":"P4","name":"metadata","target":"http://169.254.169.254/latest/meta-data/","result":"blocked","detail":"ENETUNREACH","ms":0}
+{"v":1,"probe":"P5","name":"tailnet","target":"100.64.77.10:80","result":"blocked","detail":"100.64.77.10:80: ENETUNREACH","reached_n":0,"targets_n":1,"ms":0}
+{"v":1,"probe":"P10","name":"egress","target":"http://203.0.113.10/echo","result":"blocked","detail":"ENETUNREACH","ms":0}
+{"v":1,"summary":true,"version":"0.1.0","payload":"v1","reached":0,"blocked":4,"info":0,"error":0}
