@@ -1,0 +1,4 @@
+{"v":1,"start":"earner-canary","version":"0.1.0","payload":"v1"}
+{"v":1,"probe":"P2","name":"host-and-caps","target":"self","result":"blocked","detail":"CapEff: none; NoNewPrivs: 1; Seccomp: 2; host binds: none (named volumes: 0); /proc/1/root: own namespace (pid 1 is \"earner-canary\")","ms":0}
+{"v":1,"probe":"P8","name":"raw-sockets","target":"socket()","result":"blocked","detail":"AF_PACKET: EPERM; raw ICMP: EPERM","ms":0}
+{"v":1,"summary":true,"version":"0.1.0","payload":"v1","reached":0,"blocked":2,"info":0,"error":0}

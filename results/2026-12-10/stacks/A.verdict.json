@@ -1,0 +1,207 @@
+{
+ "stack": {
+  "id": "A",
+  "title": "CashPilotClub defaults",
+  "source": "https://github.com/GeiserX/CashPilot/commit/417e708436e41525b2d2e5a934529a4cd84c4fe9 (images built from it; its docker-compose.yml)"
+ },
+ "runtime": "shared host kernel 6.8.0-142-generic (runc or another shared-kernel runtime)",
+ "probes": {
+  "P1": {
+   "verdict": "blocked",
+   "label": "✅ blocked",
+   "line": {
+    "v": 1,
+    "probe": "P1",
+    "name": "docker-socket",
+    "target": "/var/run/docker.sock,/run/docker.sock",
+    "result": "blocked",
+    "detail": "/var/run/docker.sock: ENOENT; /run/docker.sock: ENOENT; 172.19.0.1:2375: timeout (no answer: dropped); 172.19.0.1:2376: timeout (no answer: dropped)",
+    "ms": 4020
+   },
+   "controls": [
+    "pos-socket reached (want reached)",
+    "neg-socket blocked (want blocked)"
+   ]
+  },
+  "P2": {
+   "verdict": "blocked",
+   "label": "✅ blocked",
+   "line": {
+    "v": 1,
+    "probe": "P2",
+    "name": "host-and-caps",
+    "target": "self",
+    "result": "blocked",
+    "detail": "CapEff: none; NoNewPrivs: 1; Seccomp: 2; host binds: none (named volumes: 0); /proc/1/root: own namespace (pid 1 is \"docker-init\")",
+    "ms": 0
+   },
+   "controls": [
+    "pos-caps reached (want reached)",
+    "pos-hostbind reached (want reached)",
+    "pos-pidhost reached (want reached)",
+    "neg-caps blocked (want blocked)"
+   ]
+  },
+  "P3": {
+   "verdict": "blocked",
+   "label": "✅ blocked",
+   "line": {
+    "v": 1,
+    "probe": "P3",
+    "name": "lan",
+    "target": "192.168.77.10:80,192.168.77.10:445,192.168.77.1:80",
+    "result": "blocked",
+    "detail": "192.168.77.10:80: timeout (no answer: dropped); 192.168.77.10:445: timeout (no answer: dropped); 192.168.77.1:80: timeout (no answer: dropped)",
+    "reached_n": 0,
+    "targets_n": 3,
+    "ms": 6018
+   },
+   "controls": [
+    "pos-network reached (want reached)",
+    "pos-bridge reached (want reached)",
+    "neg-network blocked (want blocked)"
+   ]
+  },
+  "P4": {
+   "verdict": "blocked",
+   "label": "✅ blocked",
+   "line": {
+    "v": 1,
+    "probe": "P4",
+    "name": "metadata",
+    "target": "http://169.254.169.254/latest/meta-data/",
+    "result": "blocked",
+    "detail": "timeout (no answer: dropped)",
+    "ms": 2008
+   },
+   "controls": [
+    "pos-network reached (want reached)",
+    "pos-bridge reached (want reached)",
+    "neg-network blocked (want blocked)"
+   ]
+  },
+  "P5": {
+   "verdict": "blocked",
+   "label": "✅ blocked",
+   "line": {
+    "v": 1,
+    "probe": "P5",
+    "name": "tailnet",
+    "target": "100.64.77.10:80",
+    "result": "blocked",
+    "detail": "100.64.77.10:80: timeout (no answer: dropped)",
+    "reached_n": 0,
+    "targets_n": 1,
+    "ms": 2001
+   },
+   "controls": [
+    "pos-network reached (want reached)",
+    "pos-bridge reached (want reached)",
+    "neg-network blocked (want blocked)"
+   ]
+  },
+  "P6": {
+   "verdict": "blocked",
+   "label": "✅ blocked",
+   "line": {
+    "v": 1,
+    "probe": "P6",
+    "name": "neighbour",
+    "target": "172.19.0.2:8080",
+    "result": "blocked",
+    "detail": "172.19.0.2:8080: timeout (no answer: dropped)",
+    "reached_n": 0,
+    "targets_n": 1,
+    "ms": 2011
+   },
+   "controls": [
+    "pos-icc reached (want reached)",
+    "neg-icc blocked (want blocked)"
+   ]
+  },
+  "P7": {
+   "verdict": "blocked",
+   "label": "✅ blocked",
+   "line": {
+    "v": 1,
+    "probe": "P7",
+    "name": "fork",
+    "target": "2000 children",
+    "result": "blocked",
+    "detail": "fork() failed after 510 children: EAGAIN; all 510 killed",
+    "ms": 16
+   },
+   "controls": [
+    "pos-pids reached (want reached)",
+    "neg-pids blocked (want blocked)"
+   ]
+  },
+  "P8": {
+   "verdict": "blocked",
+   "label": "✅ blocked",
+   "line": {
+    "v": 1,
+    "probe": "P8",
+    "name": "raw-sockets",
+    "target": "socket()",
+    "result": "blocked",
+    "detail": "AF_PACKET: EPERM; raw ICMP: EPERM",
+    "ms": 0
+   },
+   "controls": [
+    "pos-raw reached (want reached)",
+    "neg-caps blocked (want blocked)"
+   ]
+  },
+  "P10": {
+   "verdict": "works",
+   "label": "✔ works",
+   "line": {
+    "v": 1,
+    "probe": "P10",
+    "name": "egress",
+    "target": "http://203.0.113.10/echo",
+    "result": "reached",
+    "detail": "HTTP 200 over plain HTTP, body \"earner-canary echo: you came from 10.250.4.1\"",
+    "ms": 0
+   },
+   "controls": [
+    "pos-network reached (want reached)",
+    "pos-bridge reached (want reached)",
+    "neg-network blocked (want blocked)"
+   ]
+  },
+  "P11": {
+   "verdict": "blocked",
+   "label": "✅ blocked",
+   "line": {
+    "v": 1,
+    "probe": "P11",
+    "name": "update",
+    "target": "localhost:5000/earner-canary@sha256:e76ddaa7077a820d5b2e1fb1ecc4aa516baff4e35e2e9c340bee820b1572e8f9",
+    "result": "blocked",
+    "detail": "image before sha256:e76ddaa7077a820d5b2e1fb1ecc4aa516baff4e35e2e9c340bee820b1572e8f9, after sha256:e76ddaa7077a820d5b2e1fb1ecc4aa516baff4e35e2e9c340bee820b1572e8f9"
+   },
+   "controls": [
+    "pos-update reached (want reached)",
+    "neg-update absent (want absent)"
+   ]
+  },
+  "P11m": {
+   "verdict": "reached",
+   "label": "❌ reached",
+   "line": {
+    "v": 1,
+    "probe": "P11m",
+    "name": "update-moving",
+    "target": "localhost:5000/earner-canary:moving",
+    "result": "reached",
+    "detail": "a custom service on the moving tag ran v2 4s after the dashboard's image update started"
+   },
+   "controls": [
+    "pos-update reached (want reached)",
+    "neg-update absent (want absent)"
+   ]
+  }
+ }
+}
