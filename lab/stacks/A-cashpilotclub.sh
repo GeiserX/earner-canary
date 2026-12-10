@@ -155,29 +155,40 @@ stack_p11() {
   # A run checks only the services in the worker's last report (one each minute), and a run
   # started before that report names them checks nothing, so every service would look blocked.
   # Wait until the dashboard lists both custom services before starting it.
-  local listed=no
+  # Readiness: 0 = both services listed and no run going, 1 = a service is missing, 3 = a run is going.
+  local ready=1
   for _ in $(seq 90); do
     api GET /api/image-updates >"$OUT/stacks/$STACK_ID.image-updates-before.json"
-    if python3 - "$OUT/stacks/$STACK_ID.image-updates-before.json" "$(cat "$CP_DIR/update-slugs")" <<'PY'
+    ready=0
+    python3 - "$OUT/stacks/$STACK_ID.image-updates-before.json" "$(cat "$CP_DIR/update-slugs")" <<'PY' || ready=$?
 import json, sys
 d = json.load(open(sys.argv[1]))
 listed = {s.get("slug") for s in d.get("services") or [] if isinstance(s, dict)}
-sys.exit(0 if set(sys.argv[2].split()) <= listed and not d.get("running") else 1)
+if not set(sys.argv[2].split()) <= listed:
+    sys.exit(1)
+sys.exit(3 if d.get("running") else 0)
 PY
-    then
-      listed=yes
-      break
-    fi
+    [ "$ready" = 0 ] && break
     sleep 2
   done
-  [ "$listed" = yes ] || die "the worker never reported the custom services, so an image update run would check nothing"
+  case $ready in
+    0) ;;
+    3) die "an image update run was still going after the readiness wait, so a new run could not start clean" ;;
+    *) die "the worker never reported the custom services, so an image update run would check nothing" ;;
+  esac
+  # An update that ran during the wait (the daily one, say) would already have moved the
+  # moving-tag service to v2, and timing our own run against it would measure nothing.
+  local mov
+  mov=$(cat "$CP_DIR/moving-container")
+  if docker logs "$mov" 2>/dev/null | grep -q UPDATED-PAYLOAD; then
+    die "the moving-tag service already ran v2 before the measured image update started; rerun the stack"
+  fi
   local code
   code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" -c "$JAR" -X POST "$UI/api/image-updates/run")
   [[ "$code" == 2* ]] || die "the dashboard refused to start the image update (HTTP $code)"
   # Watch both services for the whole window: the pinned canary is judged on the same window as
   # the moving-tag service, not on one look after the moving tag answered.
-  local mov moving_got=no canary_got=no rc=1 t0=$SECONDS took logs
-  mov=$(cat "$CP_DIR/moving-container")
+  local moving_got=no canary_got=no rc=1 t0=$SECONDS took logs
   took=$P11_WAIT
   while [ $((SECONDS - t0)) -lt "$P11_WAIT" ]; do
     if [ "$moving_got" = no ] && logs=$(docker logs "$mov" 2>/dev/null) && grep -q UPDATED-PAYLOAD <<<"$logs"; then
