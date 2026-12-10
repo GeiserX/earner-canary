@@ -109,6 +109,8 @@ print(json.dumps(env))' "$nb_ip" "${CANARY_ENV[@]}")
   deploy "$mov_slug"
   MOVING_CONTAINER=$(container_of "$mov_slug")
   echo "$MOVING_CONTAINER" >"$CP_DIR/moving-container"
+  # The services the image update must check: the pinned canary and the moving-tag service.
+  echo "$can_slug $mov_slug" >"$CP_DIR/update-slugs"
   note "custom services: $CANARY_CONTAINER ($V1), $NEIGHBOUR (listen), $MOVING_CONTAINER ($MOVING)"
 }
 
@@ -127,7 +129,7 @@ deploy() { # SLUG
 
 container_of() { # SLUG -> running container name
   local i name
-  for i in $(seq 90); do
+  for _ in $(seq 90); do
     name=$(docker ps --filter "name=^cashpilot-$1" --format '{{.Names}}' | head -1)
     [ -n "$name" ] && { echo "$name"; return 0; }
     sleep 2
@@ -150,7 +152,25 @@ PY
 
 stack_p11() {
   # The daily image update, started now instead of at its hour: what a provider's push meets.
-  api GET /api/image-updates >"$OUT/stacks/$STACK_ID.image-updates-before.json"
+  # A run checks only the services in the worker's last report (one each minute), and a run
+  # started before that report names them checks nothing, so every service would look blocked.
+  # Wait until the dashboard lists both custom services before starting it.
+  local listed=no
+  for _ in $(seq 90); do
+    api GET /api/image-updates >"$OUT/stacks/$STACK_ID.image-updates-before.json"
+    if python3 - "$OUT/stacks/$STACK_ID.image-updates-before.json" "$(cat "$CP_DIR/update-slugs")" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+listed = {s.get("slug") for s in d.get("services") or [] if isinstance(s, dict)}
+sys.exit(0 if set(sys.argv[2].split()) <= listed and not d.get("running") else 1)
+PY
+    then
+      listed=yes
+      break
+    fi
+    sleep 2
+  done
+  [ "$listed" = yes ] || die "the worker never reported the custom services, so an image update run would check nothing"
   local code
   code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" -c "$JAR" -X POST "$UI/api/image-updates/run")
   [[ "$code" == 2* ]] || die "the dashboard refused to start the image update (HTTP $code)"
